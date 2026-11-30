@@ -23,14 +23,14 @@ form input[type=text],form input[type=password]{width:100%;font:inherit;font-siz
 </style></head><body>
 <header><img src="icon.png" alt=""><div><h1>중부GA 업무공유</h1><p>사내 직원 전용 · PDF·PPT 자료를 카톡으로 바로 공유</p></div><span id="who" hidden></span><button id="pwBtn" hidden>비밀번호 변경</button><button id="logout" hidden>로그아웃</button></header>
 <form id="login" autocomplete="on"><h2>중부GA 업무공유 로그인</h2>
-<p class="sub">아이디는 본인의 매니저코드입니다.<br>첫 로그인 시 개별 안내받은 임시 비밀번호를 입력해 주세요.<br>로그인 후 새 비밀번호를 설정해 주세요.</p>
+<p class="sub">아이디는 본인의 매니저코드입니다.<br>첫 로그인 시 비밀번호에도 본인의 매니저코드를 입력해 주세요.<br>로그인 후 새 비밀번호를 설정해 주세요.</p>
 <label for="uid">아이디 (매니저코드)</label><input id="uid" type="text" inputmode="numeric" autocomplete="username" required>
 <label for="pw">비밀번호</label><input id="pw" type="password" autocomplete="current-password" required>
 <label class="keep"><input id="keep" type="checkbox"> 이 기기에서 로그인 유지</label>
 <button type="submit">로그인</button><p id="err" role="alert"></p>
-<p class="sub">비밀번호를 잊으셨으면 관리자에게 임시 비밀번호 재발급을 요청해 주세요.</p></form>
-<form id="change" hidden><h2>새 비밀번호 만들기</h2><p class="sub" id="changeNote">임시 비밀번호로 로그인하셨어요. 앞으로 쓸 새 비밀번호를 설정해 주세요.</p>
-<label for="np1">새 비밀번호 (8자 이상, 매니저코드·임시 비밀번호와 다르게)</label><input id="np1" type="password" autocomplete="new-password" required minlength="8">
+<p class="sub">비밀번호를 잊으셨으면 관리자에게 비밀번호 초기화를 요청해 주세요.<br>초기화 후에는 다시 매니저코드로 첫 로그인을 해 주세요.</p></form>
+<form id="change" hidden><h2>새 비밀번호 만들기</h2><p class="sub" id="changeNote">첫 로그인이에요. 앞으로 쓸 새 비밀번호를 설정해 주세요.</p>
+<label for="np1">새 비밀번호 (8자 이상, 매니저코드와 다르게)</label><input id="np1" type="password" autocomplete="new-password" required minlength="8">
 <label for="np2">새 비밀번호 확인</label><input id="np2" type="password" autocomplete="new-password" required minlength="8">
 <button type="submit">비밀번호 저장</button><p class="err" role="alert"></p><p class="sub"><a href="#" class="back">취소</a></p></form>
 
@@ -47,7 +47,7 @@ async function dec(key, bytes) { return new Uint8Array(await crypto.subtle.decry
 async function fetchBytes(u) { const r = await fetch(u, {cache: 'no-cache'}); if (!r.ok) throw Error(r.status); return new Uint8Array(await r.arrayBuffer()); }
 const API = 'https://script.google.com/macros/s/AKfycbxrHoblNNsFjuLEw4XB5HgzhOptiJNqLDVM5aFZlLUMD7_j_oWuGSC5smTkOoSmTTIWxg/exec';
 async function api(body) { const r = await fetch(API, {method: 'POST', body: JSON.stringify(body)}); return r.json(); }
-const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', weak: '새 비밀번호는 8자 이상, 매니저코드·임시 비밀번호와 다르게 만들어 주세요.'};
+const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', weak: '새 비밀번호는 8자 이상, 매니저코드·현재 비밀번호와 다르게 만들어 주세요.', expired: '로그인 시간이 지났어요. 처음부터 다시 로그인해 주세요.'};
 const show = id => { for (const f of ['login', 'change']) document.querySelector('#' + f).hidden = f !== id; };
 async function open(raw, name) {
   K = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
@@ -59,7 +59,10 @@ async function open(raw, name) {
   draw();
 }
 let pending = null;
-function remember(k, name) { const st = document.querySelector('#keep').checked || localStorage.getItem('cgk') ? localStorage : sessionStorage; st.setItem('cgk', k); st.setItem('cgn', name || ''); }
+for (const st of [sessionStorage, localStorage]) { st.removeItem('cgk'); }
+function remember(t, name) { const st = document.querySelector('#keep').checked || localStorage.getItem('cgt') ? localStorage : sessionStorage; st.setItem('cgt', t); st.setItem('cgn', name || ''); }
+function tokenId(t) { try { const p = t.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'); return JSON.parse(atob(p + '='.repeat((4 - p.length % 4) % 4))).i || ''; } catch { return ''; } }
+function savedToken() { return sessionStorage.getItem('cgt') || localStorage.getItem('cgt') || ''; }
 document.querySelector('#login').onsubmit = async e => {
   e.preventDefault();
   const err = document.querySelector('#err'), btn = e.target.querySelector('button[type=submit]');
@@ -68,8 +71,8 @@ document.querySelector('#login').onsubmit = async e => {
   try {
     const r = await api({a: 'login', id, pw});
     if (!r.ok) err.textContent = ERR[r.err] || '로그인하지 못했어요.';
-    else if (r.must) { pending = {id, pw, name: r.name}; document.querySelector('#changeNote').textContent = r.name + '님, 임시 비밀번호로 로그인하셨어요. 앞으로 쓸 새 비밀번호를 설정해 주세요.'; show('change'); }
-    else { remember(r.k, r.name); await open(b64(r.k), r.name); }
+    else if (r.must) { pending = {ct: r.ct, name: r.name}; document.querySelector('#pw').value = ''; document.querySelector('#changeNote').textContent = r.name + '님, 첫 로그인이에요. 새 비밀번호를 설정해야 자료를 볼 수 있어요.'; show('change'); }
+    else { remember(r.t, r.name); document.querySelector('#pw').value = ''; await open(b64(r.k), r.name); }
   } catch { err.textContent = '서버에 연결하지 못했어요. 잠시 후 다시 해 주세요.'; }
   btn.disabled = false; btn.textContent = '로그인';
 };
@@ -82,9 +85,9 @@ document.querySelector('#change').onsubmit = async e => {
   if (!pending) { err.textContent = '먼저 로그인해 주세요.'; show('login'); return; }
   btn.disabled = true; btn.textContent = '저장 중…';
   try {
-    const r = await api({a: 'change', id: pending.id, pw: pending.pw, newpw: a});
-    if (!r.ok) err.textContent = ERR[r.err] || '저장하지 못했어요.';
-    else { remember(r.k, r.name); f.reset(); pending = null; await open(b64(r.k), r.name); msg('새 비밀번호를 저장했어요.'); }
+    const r = await api(pending.ct ? {a: 'change', ct: pending.ct, newpw: a} : {a: 'change', id: pending.id, pw: pending.pw, newpw: a});
+    if (!r.ok) { err.textContent = ERR[r.err] || '저장하지 못했어요.'; if (r.err === 'expired') { pending = null; f.reset(); setTimeout(() => { if (!K) show('login'); }, 1500); } }
+    else { const nm = r.name || pending.name || (document.querySelector('#who').textContent || '').replace(/님$/, ''); remember(r.t, nm); f.reset(); pending = null; if (K) { document.querySelector('#change').hidden = true; document.querySelector('#app').hidden = false; } else await open(b64(r.k), nm); msg('새 비밀번호를 저장했어요.'); }
   } catch { err.textContent = '서버에 연결하지 못했어요.'; }
   btn.disabled = false; btn.textContent = '비밀번호 저장';
 };
@@ -92,14 +95,15 @@ for (const a of document.querySelectorAll('form .back')) a.onclick = e => { e.pr
 document.querySelector('#pwBtn').onclick = () => {
   const pw = prompt('현재 비밀번호를 입력해 주세요.');
   if (pw === null) return;
-  const id = prompt('매니저코드를 입력해 주세요.');
+  const id = tokenId(savedToken()) || prompt('매니저코드를 입력해 주세요.');
   if (!id) return;
   pending = {id: id.trim(), pw, name: ''};
   document.querySelector('#changeNote').textContent = '새로 쓸 비밀번호를 정해 주세요.';
   document.querySelector('#app').hidden = true; document.querySelector('#change').hidden = false;
 };
-document.querySelector('#logout').onclick = () => { for (const st of [sessionStorage, localStorage]) { st.removeItem('cgk'); st.removeItem('cgn'); } location.reload(); };
-{ const st = sessionStorage.getItem('cgk') ? sessionStorage : localStorage; const saved = st.getItem('cgk'); if (saved) open(b64(saved), st.getItem('cgn')).catch(() => { st.removeItem('cgk'); }); }
+document.querySelector('#logout').onclick = () => { for (const st of [sessionStorage, localStorage]) { st.removeItem('cgt'); st.removeItem('cgk'); st.removeItem('cgn'); } location.reload(); };
+{ const st = sessionStorage.getItem('cgt') ? sessionStorage : localStorage; const t = st.getItem('cgt');
+  if (t) api({a: 'session', t}).then(r => { if (r.ok) return open(b64(r.k), r.name || st.getItem('cgn')); st.removeItem('cgt'); st.removeItem('cgn'); if (r.err === 'expired') document.querySelector('#err').textContent = ERR.expired; }).catch(() => { document.querySelector('#err').textContent = '서버에 연결하지 못했어요. 잠시 후 다시 해 주세요.'; }); }
 const nat = s => s.replace(/\d+/g, m => m.padStart(6, '0')).replace(/-/g, '~');
 const rank = c => c.startsWith('0.') ? 0 : /^\d/.test(c) ? 1 : c.startsWith('▶') ? 2 : c.startsWith('[★]') ? 3 : 4;
 const cache = new Map();
