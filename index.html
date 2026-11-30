@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>중부GA 업무공유 · PDF 공유</title><link rel="icon" href="icon.png"><meta name="robots" content="noindex,nofollow">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;background:#fbf7f8;color:#26242c}
+header{background:#fff;border-bottom:1px solid #eadde1;padding:16px;display:flex;gap:12px;align-items:center;position:sticky;top:0;z-index:2}
+header img{width:44px;height:44px;border-radius:10px}h1{margin:0;font-size:22px;color:#ad1234}header p{margin:2px 0 0;font-size:13px;color:#6b5560}
+main{max-width:900px;margin:0 auto;padding:14px}
+#q{width:100%;font:inherit;font-size:16px;padding:12px 14px;border:1px solid #e3cfd6;border-radius:10px;margin-bottom:10px;background:#fff}
+h2{font-size:15px;color:#7a2a40;margin:18px 4px 8px}
+.row{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid #f0e3e7;border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.row .t{flex:1;min-width:0;font-size:15px;word-break:keep-all}.tag{font-size:11px;font-weight:700;color:#fff;background:#1652d9;border-radius:5px;padding:2px 6px;margin-right:6px}.tag.ppt{background:#d24726}
+button,a.btn{font:inherit;font-size:14px;font-weight:700;border-radius:8px;padding:9px 12px;border:1px solid #e3cfd6;background:#fff;color:#ad1234;text-decoration:none;white-space:nowrap;cursor:pointer}
+button.share{background:#fee500;border-color:#e6cf00;color:#191919}
+#msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#26242c;color:#fff;padding:10px 14px;border-radius:10px;font-size:14px;max-width:92vw;display:none}
+.empty{color:#6b5560;padding:20px;text-align:center}
+#login,#change,#reset{max-width:380px;margin:40px auto;background:#fff;border:1px solid #eadde1;border-radius:14px;padding:22px}
+#login h2,#change h2,#reset h2{margin:0 0 14px;color:#26242c;font-size:18px}#login label,#change label,#reset label{display:block;font-size:14px;margin:10px 0 4px;color:#60424c}
+form input[type=text],form input[type=password]{width:100%;font:inherit;font-size:16px;padding:11px 12px;border:1px solid #e3cfd6;border-radius:9px}
+#login .keep{display:flex;gap:6px;align-items:center;margin:12px 0;font-size:14px}form button[type=submit]{width:100%;background:#ad1234;color:#fff;border-color:#ad1234;font-size:16px;padding:12px}
+#err,form .err{color:#c0182c;font-size:14px;min-height:20px;margin:8px 0 0}#logout{margin-left:auto;font-size:13px;padding:7px 10px}
+.sub{font-size:13px;color:#6b5560;margin:10px 0 0;line-height:1.5}.sub a{color:#1652d9}#who{font-size:13px;color:#6b5560;margin-left:auto}#pwBtn{font-size:13px;padding:7px 10px}#logout{margin-left:6px}
+</style></head><body>
+<header><img src="icon.png" alt=""><div><h1>중부GA 업무공유</h1><p>사내 직원 전용 · PDF·PPT 자료를 카톡으로 바로 공유</p></div><span id="who" hidden></span><button id="pwBtn" hidden>비밀번호 변경</button><button id="logout" hidden>로그아웃</button></header>
+<form id="login" autocomplete="on"><h2>중부GA 업무공유 로그인</h2>
+<p class="sub">아이디는 본인의 매니저코드입니다.<br>첫 로그인 시 개별 안내받은 임시 비밀번호를 입력해 주세요.<br>로그인 후 새 비밀번호를 설정해 주세요.</p>
+<label for="uid">아이디 (매니저코드)</label><input id="uid" type="text" inputmode="numeric" autocomplete="username" required>
+<label for="pw">비밀번호</label><input id="pw" type="password" autocomplete="current-password" required>
+<label class="keep"><input id="keep" type="checkbox"> 이 기기에서 로그인 유지</label>
+<button type="submit">로그인</button><p id="err" role="alert"></p>
+<p class="sub">비밀번호를 잊으셨으면 관리자에게 임시 비밀번호 재발급을 요청해 주세요.</p></form>
+<form id="change" hidden><h2>새 비밀번호 만들기</h2><p class="sub" id="changeNote">임시 비밀번호로 로그인하셨어요. 앞으로 쓸 새 비밀번호를 설정해 주세요.</p>
+<label for="np1">새 비밀번호 (8자 이상, 매니저코드·임시 비밀번호와 다르게)</label><input id="np1" type="password" autocomplete="new-password" required minlength="8">
+<label for="np2">새 비밀번호 확인</label><input id="np2" type="password" autocomplete="new-password" required minlength="8">
+<button type="submit">비밀번호 저장</button><p class="err" role="alert"></p><p class="sub"><a href="#" class="back">취소</a></p></form>
+
+<main id="app" hidden><input id="q" type="search" placeholder="자료 이름으로 찾기 (예: 소식지, 실손, 보메라)"><div id="list"></div></main>
+<div id="msg" role="status"></div>
+<script>
+const GSALT = 'chungcheong-ga-v1';
+const te = new TextEncoder(), td = new TextDecoder();
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const hex = buf => [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, '0')).join('');
+const msg = t => { const m = document.querySelector('#msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(msg.t); msg.t = setTimeout(() => m.style.display = 'none', 4000); };
+let K = null, items = [];
+async function dec(key, bytes) { return new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes.slice(0, 12)}, key, bytes.slice(12))); }
+async function fetchBytes(u) { const r = await fetch(u, {cache: 'no-cache'}); if (!r.ok) throw Error(r.status); return new Uint8Array(await r.arrayBuffer()); }
+const API = 'https://script.google.com/macros/s/AKfycbxrHoblNNsFjuLEw4XB5HgzhOptiJNqLDVM5aFZlLUMD7_j_oWuGSC5smTkOoSmTTIWxg/exec';
+async function api(body) { const r = await fetch(API, {method: 'POST', body: JSON.stringify(body)}); return r.json(); }
+const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', weak: '새 비밀번호는 8자 이상, 매니저코드·임시 비밀번호와 다르게 만들어 주세요.'};
+const show = id => { for (const f of ['login', 'change']) document.querySelector('#' + f).hidden = f !== id; };
+async function open(raw, name) {
+  K = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+  items = JSON.parse(td.decode(await dec(K, await fetchBytes('data.bin'))));
+  for (const f of ['login', 'change']) document.querySelector('#' + f).hidden = true;
+  document.querySelector('#app').hidden = false;
+  for (const b of ['#logout', '#pwBtn', '#who']) document.querySelector(b).hidden = false;
+  if (name) document.querySelector('#who').textContent = name + '님';
+  draw();
+}
+let pending = null;
+function remember(k, name) { const st = document.querySelector('#keep').checked || localStorage.getItem('cgk') ? localStorage : sessionStorage; st.setItem('cgk', k); st.setItem('cgn', name || ''); }
+document.querySelector('#login').onsubmit = async e => {
+  e.preventDefault();
+  const err = document.querySelector('#err'), btn = e.target.querySelector('button[type=submit]');
+  err.textContent = ''; btn.disabled = true; btn.textContent = '확인 중…';
+  const id = document.querySelector('#uid').value.trim(), pw = document.querySelector('#pw').value;
+  try {
+    const r = await api({a: 'login', id, pw});
+    if (!r.ok) err.textContent = ERR[r.err] || '로그인하지 못했어요.';
+    else if (r.must) { pending = {id, pw, name: r.name}; document.querySelector('#changeNote').textContent = r.name + '님, 임시 비밀번호로 로그인하셨어요. 앞으로 쓸 새 비밀번호를 설정해 주세요.'; show('change'); }
+    else { remember(r.k, r.name); await open(b64(r.k), r.name); }
+  } catch { err.textContent = '서버에 연결하지 못했어요. 잠시 후 다시 해 주세요.'; }
+  btn.disabled = false; btn.textContent = '로그인';
+};
+document.querySelector('#change').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, err = f.querySelector('.err'), btn = f.querySelector('button[type=submit]');
+  const a = f.querySelector('#np1').value, b = f.querySelector('#np2').value;
+  err.textContent = '';
+  if (a !== b) { err.textContent = '두 비밀번호가 서로 달라요.'; return; }
+  if (!pending) { err.textContent = '먼저 로그인해 주세요.'; show('login'); return; }
+  btn.disabled = true; btn.textContent = '저장 중…';
+  try {
+    const r = await api({a: 'change', id: pending.id, pw: pending.pw, newpw: a});
+    if (!r.ok) err.textContent = ERR[r.err] || '저장하지 못했어요.';
+    else { remember(r.k, r.name); f.reset(); pending = null; await open(b64(r.k), r.name); msg('새 비밀번호를 저장했어요.'); }
+  } catch { err.textContent = '서버에 연결하지 못했어요.'; }
+  btn.disabled = false; btn.textContent = '비밀번호 저장';
+};
+for (const a of document.querySelectorAll('form .back')) a.onclick = e => { e.preventDefault(); pending = null; if (K) { document.querySelector('#change').hidden = true; document.querySelector('#app').hidden = false; } else show('login'); };
+document.querySelector('#pwBtn').onclick = () => {
+  const pw = prompt('현재 비밀번호를 입력해 주세요.');
+  if (pw === null) return;
+  const id = prompt('매니저코드를 입력해 주세요.');
+  if (!id) return;
+  pending = {id: id.trim(), pw, name: ''};
+  document.querySelector('#changeNote').textContent = '새로 쓸 비밀번호를 정해 주세요.';
+  document.querySelector('#app').hidden = true; document.querySelector('#change').hidden = false;
+};
+document.querySelector('#logout').onclick = () => { for (const st of [sessionStorage, localStorage]) { st.removeItem('cgk'); st.removeItem('cgn'); } location.reload(); };
+{ const st = sessionStorage.getItem('cgk') ? sessionStorage : localStorage; const saved = st.getItem('cgk'); if (saved) open(b64(saved), st.getItem('cgn')).catch(() => { st.removeItem('cgk'); }); }
+const nat = s => s.replace(/\d+/g, m => m.padStart(6, '0')).replace(/-/g, '~');
+const rank = c => c.startsWith('0.') ? 0 : /^\d/.test(c) ? 1 : c.startsWith('▶') ? 2 : c.startsWith('[★]') ? 3 : 4;
+const cache = new Map();
+function fileOf(it) {
+  if (!cache.has(it.u)) cache.set(it.u, fetchBytes(it.u).then(b => dec(K, b)).then(b => new File([b], it.n, {type: it.ppt ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation' : 'application/pdf'})));
+  const p = cache.get(it.u); p.catch(() => cache.delete(it.u)); return p;
+}
+async function share(it, btn) {
+  btn.disabled = true; const old = btn.textContent; btn.textContent = '준비 중…';
+  try {
+    const file = await fileOf(it);
+    if (navigator.canShare && navigator.canShare({files: [file]})) await navigator.share({files: [file], title: it.t});
+    else msg('이 브라우저는 파일 공유를 지원하지 않아요. 휴대폰 크롬·사파리에서 열어 주세요.');
+  } catch (e) { if (e.name !== 'AbortError') msg('공유하지 못했어요. 다시 한번 눌러 주세요.'); }
+  btn.disabled = false; btn.textContent = old;
+}
+async function view(it, btn) {
+  const w = window.open('', '_blank');
+  btn.disabled = true;
+  try { const f = await fileOf(it); const url = URL.createObjectURL(f); if (w) w.location = url; else location.href = url; }
+  catch { if (w) w.close(); msg('파일을 열지 못했어요.'); }
+  btn.disabled = false;
+}
+function draw() {
+  const q = document.querySelector('#q').value.trim().toLowerCase();
+  const list = document.querySelector('#list'); list.replaceChildren();
+  const hit = items.filter(it => !q || (it.t + ' ' + it.c).toLowerCase().includes(q));
+  const cats = [...new Set(hit.map(i => i.c))].sort((a, b) => rank(a) - rank(b) || nat(a).localeCompare(nat(b), 'ko'));
+  for (const c of cats) {
+    const h = document.createElement('h2'); h.textContent = '📁 ' + c; list.append(h);
+    for (const it of hit.filter(i => i.c === c)) {
+      const r = document.createElement('div'); r.className = 'row';
+      const t = document.createElement('div'); t.className = 't';
+      const tag = document.createElement('span'); tag.className = 'tag' + (it.ppt ? ' ppt' : ''); tag.textContent = it.ppt ? 'PPT' : 'PDF';
+      t.append(tag, document.createTextNode(it.t));
+      const sh = document.createElement('button'); sh.className = 'share'; sh.textContent = '카톡 공유'; sh.onclick = () => share(it, sh);
+      sh.addEventListener('pointerdown', () => fileOf(it), {once: true});
+      r.append(t, sh);
+      if (!it.ppt) { const op = document.createElement('button'); op.textContent = '열기'; op.onclick = () => view(it, op); r.append(op); }
+      list.append(r);
+    }
+  }
+  if (!hit.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = '찾는 자료가 없어요.'; list.append(p); }
+}
+document.querySelector('#q').addEventListener('input', draw);
+</script></body></html>
