@@ -112,9 +112,73 @@ async function boot(raw, name) {
   }
   userBar();
   groupCoverageFolders();
+  installDriveUpload();
 }
 
 // Group the existing folder controls without changing their filters or files.
+
+function installDriveUpload() {
+  const terms = [...document.querySelectorAll('#folderBox button')].find(b => b.textContent.trim() === '약관');
+  if (!terms) return;
+  const button = document.createElement('button');
+  button.type = 'button'; button.className = terms.className; button.textContent = '자료 업로드';
+  terms.after(button);
+  const dialog = document.createElement('dialog');
+  dialog.style.cssText = 'width:min(520px,92vw);border:1px solid #e3cfd6;border-radius:12px;padding:20px';
+  dialog.innerHTML = '<h2>자료 업로드</h2><button type="button" data-connect>Google Drive 기준 폴더 선택</button><form style="display:grid;gap:10px;margin-top:10px"><label>상위 폴더 <select name="parent"></select></label><label>하위 폴더 <select name="child"></select></label><label>새 폴더 이름 <input name="folder" maxlength="100"></label><div><button type="button" data-add="parent">상위 폴더 추가</button> <button type="button" data-add="child">하위 폴더 추가</button></div><label>이미지·PDF 선택 <input name="files" type="file" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf" multiple required></label><button type="submit">선택 자료 업로드</button></form><p role="status" aria-live="polite"></p><button type="button" data-close>닫기</button>';
+  document.body.append(dialog);
+  const form = dialog.querySelector('form');
+  const status = dialog.querySelector('[role=status]');
+  const { parent, child, folder, files } = Object.fromEntries([...form.elements].filter(e=>e.name).map(e=>[e.name,e]));
+  const project = '201435234459';
+  const mime = 'application/vnd.google-apps.folder';
+  let root = '', token = '', pending = false, scripts;
+  const drive = 'https://www.googleapis.com/drive/v3/';
+  const load = src => new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=src;script.onload=resolve;script.onerror=reject;document.head.append(script);});
+  button.addEventListener('click',()=>{dialog.showModal(); scripts ||= Promise.all([load('https://accounts.google.com/gsi/client'),load('https://apis.google.com/js/api.js').then(()=>new Promise(resolve=>gapi.load('picker',resolve)))]).catch(error=>{scripts=null;throw error;}); scripts.catch(()=>{status.textContent='Google 연결 모듈을 불러오지 못했습니다.';});});
+  dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+  async function request(url, options={}) {
+    const response = await fetch(url,{...options,headers:{...options.headers,Authorization:'Bearer '+token}});
+    if (response.status===401) {token='';throw Error('Google Drive에 다시 연결해 주세요.');}
+    if (!response.ok) throw Error('Drive 작업을 완료하지 못했습니다. 폴더의 Google 계정 접근 권한을 확인해 주세요. ('+response.status+')');
+    return response.json();
+  }
+  async function run(action){if(pending)return;pending=true;try{await action();}catch(error){status.textContent=error.message||'작업을 완료하지 못했습니다.';}finally{pending=false;}}
+  async function list(id){let result=[],pageToken='';do{const query=new URLSearchParams({q:"'"+id+"' in parents and trashed=false and mimeType='"+mime+"'",fields:'nextPageToken,files(id,name)',orderBy:'name',pageSize:'100',supportsAllDrives:'true',includeItemsFromAllDrives:'true'});if(pageToken)query.set('pageToken',pageToken);const data=await request(drive+'files?'+query);result.push(...data.files);pageToken=data.nextPageToken;}while(pageToken);return result;}
+  function options(select, records){select.replaceChildren(new Option('선택 안 함',''),...records.map(item=>new Option(item.name,item.id)));}
+  async function loadChildren(){options(child,parent.value?await list(parent.value):[]);}
+  parent.onchange=()=>run(loadChildren);
+  dialog.querySelector('[data-connect]').onclick=()=>run(async()=>{
+    if (!window.google?.accounts?.oauth2 || !window.google?.picker){status.textContent='Google 연결을 준비하고 있습니다. 잠시 뒤 다시 눌러주세요.';return;}
+    const picker=google.picker;
+    token=await new Promise((resolve,reject)=>google.accounts.oauth2.initTokenClient({client_id:"201435234459-iobmvl6qn7egivd9mur8f3iedpafd5mb.apps.googleusercontent.com",scope:'https://www.googleapis.com/auth/drive.file',callback:r=>r.access_token?resolve(r.access_token):reject(Error('Google 권한을 확인해 주세요.')),error_callback:()=>reject(Error('Google 연결 창이 닫혔거나 차단되었습니다.'))}).requestAccessToken());
+    const view=new picker.DocsView().setIncludeFolders(true).setSelectFolderEnabled(true).setMimeTypes(mime);
+    new picker.PickerBuilder().addView(view).setAppId(project).setDeveloperKey("AIzaSyABDE6h4PfzNlKmcaGjPQ7s6tEE9HJSLyk").setOAuthToken(token).setOrigin(location.origin).setCallback(data=>{
+      if(data.action!==picker.Action.PICKED)return;
+      run(async()=>{root=data.docs[0].id;options(parent,await list(root));options(child,[]);status.textContent='선택한 기준 폴더: '+data.docs[0].name;});
+    }).build().setVisible(true);
+  });
+  for(const add of dialog.querySelectorAll('[data-add]'))add.onclick=()=>run(async()=>{
+    const base=add.dataset.add==='child'?parent.value:root;
+    if(!token||!base||!folder.value.trim())throw Error('기준 폴더와 새 폴더 이름을 입력해 주세요. 하위 폴더를 추가하려면 상위 폴더도 선택해 주세요.');
+    const created=await request(drive+'files?supportsAllDrives=true',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:folder.value.trim(),mimeType:mime,parents:[base]})});
+    const select=add.dataset.add==='child'?child:parent;
+    select.add(new Option(created.name,created.id));select.value=created.id;if(select===parent)options(child,[]);
+    folder.value='';status.textContent='폴더를 추가했습니다.';
+  });
+  form.onsubmit=event=>{event.preventDefault();run(async()=>{
+    const destination=child.value||parent.value||root;
+    if(!token||!destination)throw Error('먼저 Google Drive 기준 폴더를 연결해 주세요.');
+    const queue=[...files.files];let done=0;
+    for(const file of queue){try{
+      if(!['image/png','image/jpeg','image/webp','image/gif','application/pdf'].includes(file.type))throw Error('지원하는 이미지 또는 PDF를 선택해 주세요.');
+      const data=new FormData();data.append('metadata',new Blob([JSON.stringify({name:file.name,mimeType:file.type,parents:[destination]})],{type:'application/json'}));data.append('file',file);
+      await request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true',{method:'POST',body:data});status.textContent=(++done)+' / '+queue.length+'개 업로드 완료';
+    }catch(error){const remaining=new DataTransfer();for(const item of queue.slice(done))remaining.items.add(item);files.files=remaining.files;throw Error(done+'개 업로드됨. '+error.message);}}
+    files.value='';
+  });};
+}
+
 function groupCoverageFolders() {
   const panel = document.getElementById('folderPanel');
   if (!panel) return;
