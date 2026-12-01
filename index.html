@@ -13,6 +13,9 @@ form button[type=submit]{width:100%;font:inherit;font-weight:700;border-radius:8
 #err,form .err{color:#c0182c;font-size:14px;min-height:20px;margin:8px 0 0}
 .sub{font-size:13px;color:#6b5560;margin:10px 0 0;line-height:1.5}.sub a{color:#1652d9}
 #loading{max-width:380px;margin:60px auto;text-align:center;color:#6b5560}
+
+@font-face{font-family:GA Paperlogy;src:url("https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-8ExtraBold.woff2") format("woff2");font-weight:100 900;font-display:swap;size-adjust:106%}
+body,button,input,select,textarea{font-family:"GA Paperlogy",system-ui,"Malgun Gothic",sans-serif!important}
 </style><meta property="og:type" content="website">
 <meta property="og:title" content="중부GA 자료모음집">
 <meta property="og:url" content="https://ejysyuys.github.io/">
@@ -87,6 +90,9 @@ async function boot(raw, name) {
     throw Object.assign(Error('unavailable'), {code: 'unavailable'});
   }};
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  const typography = doc.createElement('style');
+  typography.textContent = "\n@font-face{font-family:GA Paperlogy;src:url(\"https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-8ExtraBold.woff2\") format(\"woff2\");font-weight:100 900;font-display:swap;size-adjust:106%}\nbody,button,input,select,textarea{font-family:\"GA Paperlogy\",system-ui,\"Malgun Gothic\",sans-serif!important}\n";
+  doc.head.append(typography);
   document.title = doc.title;
   document.documentElement.lang = doc.documentElement.lang || 'ko';
   document.head.replaceChildren(...[...doc.head.childNodes].map(n => document.importNode(n, true)));
