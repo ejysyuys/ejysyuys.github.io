@@ -176,6 +176,7 @@ async function boot(raw, name, admin) {
   warmUploads();
   installMultiSave();
   installPdfDelete();
+  installDriverChecklist();
   installAppShortcut();
   prepareImagePreviews();
 }
@@ -690,6 +691,141 @@ function installPdfDelete() {
   let n = 0; const t = setInterval(() => { wrap(); if (++n > 20) clearInterval(t); }, 1000);
 }
 
+// 운전자 체크리스트: PDF 문서 탭 오른쪽 탭. 처음엔 리플릿 원본(drv-basic.jpg), 가입 년/월을 넣으면
+// 결과 리플릿(drv-result.jpg) 위에 가입 시점까지 있던 보장은 ✔'가입 시 이미 반영된 보장', 이후 보장은 🔒'아직 보장되지 않은 내용!'으로 그려요.
+function installDriverChecklist() {
+  if (document.getElementById('gaDriver')) return;
+  const content = document.getElementById('contentPane');
+  const tabs = content?.querySelector('.pane-tabs');
+  if (!content || !tabs) { setTimeout(installDriverChecklist, 500); return; }
+  const ROWS = [ // [가입 시점, 리플릿에서 줄 가운데 y]
+    ['2017.01', 418], ['2020.03', 480], ['2021.02', 541], ['2021.09', 604], ['2023.01', 668],
+    ['2024.01', 733], ['2024.11', 797], ['2025.09', 862], ['2025.09', 930], ['2026.10', 993],
+  ];
+  const css = document.createElement('style');
+  css.textContent = '#gaDriver{display:none}#contentPane.mode-drv > :not(.pane-tabs):not(#gaDriver){display:none!important}#contentPane.mode-drv > #gaDriver{display:block}'
+    + '#gaDriver .dv-tool{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 14px;padding:12px 14px;background:#fff7f8;border:1px solid #f1d4da;border-radius:14px}#gaDriver .dv-tool label{font-weight:800}'
+    + '#gaDriver .dv-tool input{width:130px;min-height:42px;padding:6px 12px;border:1.5px solid #b51b3a;border-radius:10px;font:inherit;font-size:18px;text-align:center;background:#fff}#gaDriver .dv-tool .action{min-height:42px}'
+    + '#gaDriver .dv-tool .dv-none.on{background:#26242c;color:#fff;border-color:#26242c}#gaDriver .dv-hint{width:100%;margin:2px 0 0;color:#746871;font-size:13px}'
+    + '#gaDriver .dv-view{max-width:760px;margin:0 auto}#gaDriver .dv-view img{display:block;width:100%;height:auto;border-radius:10px;box-shadow:0 2px 14px rgba(0,0,0,.1);background:#fff}'
+    + '#gaDriver .dv-share{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 4px;justify-content:center}';
+  document.head.append(css);
+  const wrap = document.createElement('section');
+  wrap.id = 'gaDriver';
+  wrap.innerHTML = '<div class="dv-tool"><label for="dvYm">가입 년/월</label><input id="dvYm" inputmode="numeric" placeholder="예: 2021.03" maxlength="10" autocomplete="off"><button type="button" class="action primary" data-dv-go>확인</button><button type="button" class="action dv-none" data-dv-none>미가입</button><button type="button" class="action" data-dv-reset>처음으로</button><p class="dv-hint">운전자보험 가입 년/월을 넣으면(예: 2021.03, 202103) 그때 이미 들어 있던 보장은 ✔, 이후 새로 생긴 보장은 🔒로 표시돼요.</p></div>'
+    + '<div class="dv-view"><img alt="운전자보장 체크리스트" data-dv-img></div>'
+    + '<div class="dv-share"><button type="button" class="action primary" data-dv-copy></button><button type="button" class="action" data-dv-save>이미지 저장</button></div>';
+  content.append(wrap);
+  const q = s => wrap.querySelector(s);
+  const input = q('#dvYm'), view = q('[data-dv-img]');
+  // 리플릿 이미지는 암호화된 파일(drv-*.bin)로 두고, 로그인한 사람만 받는 서버 설정(b99998)의 키로 풀어요.
+  let keyP = null;
+  const getKey = () => keyP || (keyP = new Promise((resolve, reject) => {
+    const stop = shared.db.collection('edits').onSnapshot(snap => {
+      const doc = snap.docs.find(item => item.id === 'b99998');
+      const text = doc && doc.data().text;
+      if (!text) return;
+      try { stop?.(); } catch {}
+      const raw = Uint8Array.from(atob(text), ch => ch.charCodeAt(0));
+      crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']).then(resolve, reject);
+    });
+    setTimeout(() => reject(new Error('nokey')), 20000);
+  }).catch(e => { keyP = null; throw e; }));
+  const urls = {};
+  const open = name => urls[name] || (urls[name] = (async () => {
+    const key = await getKey();
+    const bytes = new Uint8Array(await (await fetch('/' + name + '.bin', { cache: 'force-cache' })).arrayBuffer());
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, key, bytes.slice(12));
+    return URL.createObjectURL(new Blob([plain], { type: name === 'drv-sprites' ? 'image/png' : 'image/jpeg' }));
+  })().catch(e => { delete urls[name]; throw e; }));
+  let BASIC = '';
+  const showBasic = async () => { try { BASIC = await open('drv-basic'); if (!view.dataset.url) view.src = BASIC; } catch {} };
+  const loadImg = src => new Promise((resolve, reject) => { const im = new Image(); im.onload = () => resolve(im); im.onerror = reject; im.src = src; });
+  let assets = null;
+  const getAssets = () => assets || (assets = Promise.all([open('drv-result').then(loadImg), open('drv-sprites').then(loadImg)]).catch(e => { assets = null; throw e; }));
+  let font = null;
+  const getFont = () => font || (font = (async () => { try { const f = new FontFace('GA PL9', "url('https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-9Black.woff2')", { weight: '900' }); await f.load(); document.fonts.add(f); } catch {} })());
+  let current = { blob: null, label: '' };
+  function parse(text) {
+    const t = String(text || '').trim();
+    const m = t.match(/^(\d{4})\D+(\d{1,2})/) || t.match(/^(\d{4})(\d{2})$/) || t.match(/^(\d{2})\D+(\d{1,2})/) || t.match(/^(\d{2})(\d{2})$/);
+    if (!m) return null;
+    let y = +m[1]; if (y < 100) y += 2000; const mo = +m[2];
+    if (mo < 1 || mo > 12 || y < 1990 || y > 2100) return null;
+    return y + '.' + String(mo).padStart(2, '0');
+  }
+  async function draw(ym, none) {
+    const [base, sp] = await getAssets();
+    if (none) await getFont();
+    const c = document.createElement('canvas'); c.width = base.naturalWidth; c.height = base.naturalHeight;
+    const g = c.getContext('2d'); g.drawImage(base, 0, 0);
+    for (const [when, cy] of ROWS) {
+      const ok = !none && ym >= when, sy = ok ? 0 : 64;
+      g.drawImage(sp, 0, sy, 68, 64, 36, cy - 32, 68, 64);
+      g.drawImage(sp, 68, sy, 238, 64, 824, cy - 32, 238, 64);
+    }
+    if (none) {
+      const x = 25, y = 1106, w = 1040, h = 138;
+      g.fillStyle = '#fff6cf'; g.strokeStyle = '#e3172f'; g.lineWidth = 7;
+      g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, 22) : g.rect(x, y, w, h); g.fill(); g.stroke();
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillStyle = '#e3172f'; g.font = "900 66px 'GA PL9','GA Paperlogy',sans-serif"; g.fillText('운전자 보장이 필요해요!', x + w / 2, y + 56);
+      g.fillStyle = '#26242c'; g.font = "800 30px 'GA Paperlogy',sans-serif"; g.fillText('지금 바로 최신 운전자보장을 준비하세요.', x + w / 2, y + 108);
+    }
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+    if (view.dataset.url) URL.revokeObjectURL(view.dataset.url);
+    view.dataset.url = URL.createObjectURL(blob); view.src = view.dataset.url;
+    current = { blob, label: none ? '미가입' : ym };
+  }
+  const note = text => { try { (0, eval)('message')(text); } catch { alert(text); } };
+  const go = async () => {
+    const ym = parse(input.value);
+    if (!ym) { input.focus(); input.select?.(); note('가입 년/월을 2021.03 처럼 넣어 주세요.'); return; }
+    input.value = ym; q('[data-dv-none]').classList.remove('on');
+    try { await draw(ym, false); } catch { note('리플릿 이미지를 불러오지 못했어요. 새로고침 후 다시 해 주세요.'); }
+  };
+  q('[data-dv-go]').onclick = go;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  q('[data-dv-none]').onclick = async () => { input.value = ''; q('[data-dv-none]').classList.add('on'); try { await draw('', true); } catch { note('리플릿 이미지를 불러오지 못했어요. 새로고침 후 다시 해 주세요.'); } };
+  q('[data-dv-reset]').onclick = () => { input.value = ''; q('[data-dv-none]').classList.remove('on'); if (view.dataset.url) URL.revokeObjectURL(view.dataset.url); view.dataset.url = ''; view.src = BASIC; current = { blob: null, label: '' }; };
+  // 지금 보이는 이미지로 복사·공유·저장
+  const ua = navigator.userAgent || '';
+  const MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const copyBtn = q('[data-dv-copy]');
+  copyBtn.textContent = MOBILE && navigator.share ? '카톡 공유' : '이미지 복사';
+  const currentBlob = async () => current.blob || (await fetch(BASIC || await open('drv-basic'))).blob();
+  const fileName = () => '운전자체크리스트' + (current.label ? '_' + current.label : '') + '.jpg';
+  const toPng = async blob => { const bmp = await createImageBitmap(blob); const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; c.getContext('2d').drawImage(bmp, 0, 0); return new Promise(r => c.toBlob(r, 'image/png')); };
+  copyBtn.onclick = async () => {
+    try {
+      if (MOBILE && navigator.share) {
+        const file = new File([await currentBlob()], fileName(), { type: 'image/jpeg' });
+        try { await navigator.share({ files: [file] }); } catch (e) { if (e?.name === 'NotAllowedError') note('이미지가 준비됐어요. [카톡 공유]를 한 번 더 눌러 주세요.'); else if (e?.name !== 'AbortError') throw e; }
+        return;
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': currentBlob().then(toPng) })]);
+      note('복사했어요. 카카오톡 대화창에서 Ctrl+V(휴대폰은 길게 눌러 붙여넣기) 하세요.');
+    } catch { note('복사하지 못했어요. [이미지 저장] 후 카카오톡에서 보내 주세요.'); }
+  };
+  q('[data-dv-save]').onclick = async () => {
+    try {
+      const blob = await currentBlob();
+      const save = (0, eval)('saveFile');
+      if (typeof save === 'function') await save(fileName(), blob);
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileName(); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+    } catch (e) { if (e?.code !== 'declined' && e?.name !== 'AbortError') note('저장하지 못했어요. 잠시 후 다시 해 주세요.'); }
+  };
+  // 탭
+  const tab = document.createElement('button');
+  tab.type = 'button'; tab.className = 'pane-tab'; tab.id = 'tabDriver'; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', 'false'); tab.textContent = '운전자 체크리스트';
+  tabs.append(tab);
+  const others = () => [...tabs.querySelectorAll('.pane-tab')].filter(b => b !== tab);
+  tab.onclick = () => { content.classList.add('mode-drv'); for (const b of others()) b.setAttribute('aria-selected', 'false'); tab.setAttribute('aria-selected', 'true'); showBasic(); getAssets().catch(() => {}); };
+  const leave = () => { if (!content.classList.contains('mode-drv')) return; content.classList.remove('mode-drv'); tab.setAttribute('aria-selected', 'false'); };
+  for (const b of others()) b.addEventListener('click', leave, true);
+  document.getElementById('folderPanel')?.addEventListener('click', () => { if (content.classList.contains('mode-drv')) { leave(); document.getElementById('tabImages')?.setAttribute('aria-selected', 'true'); } });
+}
+
 // 매니저 관리(관리자): 등록된 매니저 확인(직급·소속), 추가(입사), 정보 수정, 관리자 지정·해제, 비밀번호 초기화, 삭제(퇴사).
 // 첫 비밀번호는 매니저코드입니다(관리자는 보안상 임시 비밀번호로 첫 로그인).
 function installManagerAdmin() {
@@ -1079,6 +1215,16 @@ function groupCoverageFolders() {
     '전체 자료', /12월.*영업.*이슈/, ...groups.map(([name]) => name),
     ...namedFolders.map(([pattern]) => pattern)
   ];
+  const FIXED_COUNT = 2 + groups.length;
+  let savedOrder = [];
+  try {
+    shared.db.doc('settings/folders').onSnapshot(snap => {
+      const next = (snap.data() || {}).order || [];
+      if (next.join('|') === savedOrder.join('|')) return;
+      savedOrder = next;
+      try { const host = document.getElementById('folderPanel'); if (host) orderFolders(host); } catch {}
+    });
+  } catch {}
   const originalLabels = new WeakMap();
   function folderLabel(button) {
     if (!originalLabels.has(button)) originalLabels.set(button, (button.title || button.textContent).trim());
@@ -1191,7 +1337,12 @@ function groupCoverageFolders() {
       if (button && isAllFolder(button)) return 0;
       const name = row.dataset.coverage || (button && folderLabel(button)) || '';
       const index = folderOrder.findIndex(item => typeof item === 'string' ? name === item || name.startsWith(item + ' ') : item.test(name));
-      return index < 0 ? folderOrder.length : index;
+      // 전체·12월 영업이슈·묶음 폴더(암, 순환계…)는 고정, 나머지 상위 폴더는 [폴더 관리]에서 저장한 순서를 따릅니다.
+      if (index >= 0 && index < FIXED_COUNT) return index;
+      const value = button && !row.dataset.coverage ? folderValueOf(button) : null;
+      const saved = value ? savedOrder.indexOf(value) : -1;
+      if (saved >= 0) return FIXED_COUNT + saved;
+      return FIXED_COUNT + 10000 + (index < 0 ? folderOrder.length : index);
     }
     // 하위 폴더 줄(.sub)은 바로 위 상위 폴더와 한 덩어리로 함께 옮깁니다.
     const blocks = [];
@@ -1285,6 +1436,7 @@ function groupCoverageFolders() {
     try {
       const buttons = [...panel.querySelectorAll('button')].filter(button => !button.closest('details[data-coverage]') && classify(button));
       if (!buttons.length) {
+        try { orderFolders(panel); } catch {}
         formatFolderLabels();
         flattenGroups();
         updateCoverageCounts();
