@@ -129,6 +129,8 @@ function groupCoverageFolders() {
   const style = document.createElement('style');
   style.textContent = '#folderPanel details[data-coverage] { margin: 2px 0; } #folderPanel details[data-coverage] > summary { cursor: pointer; padding: 9px 12px; border-radius: 8px; color: #1652d9; font-weight: 800; } #folderPanel details[data-coverage] > summary::marker { color: #ad1234; } #folderPanel details[data-coverage="운전자"] > summary { color: #26242c; } #folderPanel details[data-coverage] > summary:hover, #folderPanel details[data-coverage] > summary:focus-visible { background: #fce6ec; } #folderPanel .coverage-subfolders { padding-inline-start: 12px; }';
   style.textContent += '#folderPanel .december-issues-folder { display:block; width:100%; text-align:start; padding:9px 12px; border:0; border-radius:8px; background:transparent; color:inherit; font:inherit; cursor:pointer; } #folderPanel .december-issues-folder:hover, #folderPanel .december-issues-folder[aria-pressed=true] { background:#fce6ec; }';
+  style.textContent += '#folderPanel .coverage-count { float:inline-end; color:#746871; font-variant-numeric:tabular-nums; }';
+  style.textContent += '#folderPanel button[data-folder-arrow] { position:relative; padding-inline-start:24px; } #folderPanel button[data-folder-arrow]::before { content:attr(data-folder-arrow); position:absolute; inset-inline-start:8px; color:#ad1234; }';
   document.head.append(style);
   const expanded = new Set();
   const folderOrder = [
@@ -142,12 +144,39 @@ function groupCoverageFolders() {
     if (!originalLabels.has(button)) originalLabels.set(button, (button.title || button.textContent).trim());
     return originalLabels.get(button);
   }
+  function updateCoverageCounts() {
+    for (const section of panel.querySelectorAll('details[data-coverage]')) {
+      const count = section.querySelector('.coverage-count');
+      const rows = section.querySelector('.coverage-subfolders').children;
+      const total = [...rows].reduce((sum, row) => {
+        const button = row.matches('button') ? row : row.querySelector('button');
+        if (!button) return sum;
+        const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        const parts = [];
+        while (walker.nextNode()) parts.push(walker.currentNode.data.trim());
+        const match = parts.join(' ').trim().match(/(?:^|\s)(\d[\d,]*)\s*[▾▸▼▶]?$/);
+        return sum + (match ? Number(match[1].replaceAll(',', '')) : 0);
+      }, 0);
+      const label = ' ' + total.toLocaleString('ko-KR');
+      if (count.textContent !== label) count.textContent = label;
+    }
+  }
   function formatFolderLabels() {
     for (const button of panel.querySelectorAll('button')) {
       folderLabel(button);
       const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const nodes = [];
       while (walker.nextNode()) nodes.push(walker.currentNode);
+      const arrow = nodes.findLast(node => /[▾▸▼▶]\s*$/.test(node.data) && !/^\s*▶보/.test(node.data));
+      if (arrow && !button.dataset.folderArrow) {
+        button.dataset.folderArrow = /[▾▼]/.test(arrow.data.trim().at(-1)) ? '▾' : '▸';
+        arrow.data = arrow.data.replace(/[▾▸▼▶]\s*$/, '');
+      }
+      const bomera = nodes.find(node => /^\s*▶?\s*보\.?메\.?라\s*$/.test(node.data));
+      if (bomera && bomera.data !== '보.메.라') {
+        bomera.data = '보.메.라';
+        button.title = '보.메.라';
+      }
       const labelNode = nodes.find(node => /^\s*\d+(?:-\d+)?\.\s+/.test(node.data));
       if (labelNode) labelNode.data = labelNode.data.replace(/^\s*\d+(?:-\d+)?\.\s+/, '');
       if (button.closest("details[data-coverage]")) {
@@ -212,6 +241,7 @@ function groupCoverageFolders() {
       const buttons = [...panel.querySelectorAll('button')].filter(button => !button.closest('details[data-coverage]') && classify(button));
       if (!buttons.length) {
         formatFolderLabels();
+        updateCoverageCounts();
         return;
       }
       let host = buttons[0].parentElement;
@@ -240,7 +270,9 @@ function groupCoverageFolders() {
           const icon = document.createElement("span");
           icon.setAttribute("aria-hidden", "true");
           icon.textContent = "📁";
-          summary.append(icon, document.createTextNode(" " + name));
+          const count = document.createElement('span');
+          count.className = 'coverage-count';
+          summary.append(icon, document.createTextNode(" " + name), count);
           const children = document.createElement('div');
           children.className = 'coverage-subfolders';
           section.append(summary, children);
@@ -251,6 +283,7 @@ function groupCoverageFolders() {
       anchor.remove();
       orderFolders(host);
       formatFolderLabels();
+      updateCoverageCounts();
     } finally {
       observer.observe(panel, { childList: true, subtree: true });
     }
