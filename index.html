@@ -142,15 +142,16 @@ function groupCoverageFolders() {
   }
   function formatFolderLabels() {
     for (const button of panel.querySelectorAll('button')) {
-      const label = folderLabel(button);
+      folderLabel(button);
       const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const nodes = [];
       while (walker.nextNode()) nodes.push(walker.currentNode);
       const labelNode = nodes.find(node => /^\s*\d+(?:-\d+)?\.\s+/.test(node.data));
       if (labelNode) labelNode.data = labelNode.data.replace(/^\s*\d+(?:-\d+)?\.\s+/, '');
-      const counter = nodes.findLast(node => node.data.trim());
-      const countNode = nodes.slice(1).findLast(node => /^\s*\d+\s*$/.test(node.data) && node.data.trim() !== label);
-      if (countNode && (countNode === counter || /^[▾▸▼▶]$/.test(counter.data.trim()))) countNode.data = '';
+      if (button.closest("details[data-coverage]")) {
+        const badge = nodes.find(node => /^\s*\[★\]/.test(node.data));
+        if (badge) badge.data = badge.data.replace(/^\s*\[★\]\s*(?:New\s*)?/i, "");
+      }
     }
   }
   function orderFolders(host) {
