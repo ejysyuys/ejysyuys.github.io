@@ -104,6 +104,12 @@ async function boot(raw, name) {
     if (old.src) { const done = new Promise(r => { s.onload = s.onerror = r; }); old.replaceWith(s); await done; }
     else { s.textContent = old.textContent; old.replaceWith(s); }
   }
+  const dashboardTitle = document.querySelector("header h1");
+  if (dashboardTitle) {
+    const titleText = [...dashboardTitle.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.includes("중부GA 업무공유"));
+    if (titleText) titleText.textContent = titleText.textContent.replace("중부GA 업무공유", "중부GA 자료모음");
+    else if (dashboardTitle.textContent.trim() === "중부GA 업무공유") dashboardTitle.textContent = "중부GA 자료모음";
+  }
   userBar();
   groupCoverageFolders();
 }
@@ -153,7 +159,10 @@ function groupCoverageFolders() {
             else expanded.delete(name);
           });
           const summary = document.createElement('summary');
-          summary.textContent = name;
+          const icon = document.createElement("span");
+          icon.setAttribute("aria-hidden", "true");
+          icon.textContent = "📁";
+          summary.append(icon, document.createTextNode(" " + name));
           const children = document.createElement('div');
           children.className = 'coverage-subfolders';
           section.append(summary, children);
