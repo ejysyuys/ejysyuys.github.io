@@ -1,0 +1,24 @@
+{
+  "id": "/",
+  "name": "중부GA 자료모음",
+  "short_name": "중부GA 자료모음",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fbf7f8",
+  "theme_color": "#ad1234",
+  "icons": [
+    {
+      "src": "/ga-app-192.png",
+      "type": "image/png",
+      "purpose": "any",
+      "sizes": "192x192"
+    },
+    {
+      "src": "/ga-app-512.png",
+      "type": "image/png",
+      "purpose": "any",
+      "sizes": "512x512"
+    }
+  ]
+}
