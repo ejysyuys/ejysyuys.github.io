@@ -37,6 +37,16 @@ body,button,input,select,textarea{font-family:"GA Paperlogy",system-ui,"Malgun G
 <label for="np2">새 비밀번호 확인</label><input id="np2" type="password" autocomplete="new-password" required minlength="8">
 <button type="submit">비밀번호 저장</button><p class="err" role="alert"></p><p class="sub"><a href="#" class="back">취소</a></p></form>
 <p id="loading" hidden>자료를 여는 중…</p>
+<script>
+// 카카오톡 안에서 링크를 열면 공유·복사가 막혀 있어서, 휴대폰 기본 브라우저(크롬·삼성인터넷·사파리)로 바로 넘겨요.
+(function () {
+  try {
+    if (/KAKAOTALK/i.test(navigator.userAgent) && !/[?&]inapp=1/.test(location.search)) {
+      location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
+    }
+  } catch (e) {}
+})();
+</script>
 <script type="module">
 const installManifest = document.querySelector('link[rel="manifest"]');
 let installPrompt;
@@ -613,7 +623,8 @@ function installPdfDelete() {
   }
   // 휴대폰: '이미지 복사' 대신 '카톡 공유' — 공유 창에서 카카오톡을 고르면 바로 보내져요.
   const ua = navigator.userAgent || '';
-  const MOBILE = (/Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) && !!navigator.share;
+  const MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const CAN_SHARE = !!navigator.share;
   const ready = new Map();
   const prep = item => {
     if (ready.has(item.url)) return ready.get(item.url);
@@ -640,6 +651,18 @@ function installPdfDelete() {
   function mobileShare(item, actions) {
     const copyBtn = [...actions.children].find(el => el.tagName === 'BUTTON' && el.textContent.trim() === '이미지 복사');
     if (!copyBtn) return;
+    if (!CAN_SHARE) {
+      // 공유 창이 없는 브라우저: 이미지를 복사하고, 안 되면 크게 열어 길게 눌러 복사하도록 안내
+      copyBtn.onclick = async event => {
+        event.preventDefault(); event.stopPropagation();
+        let ok = false;
+        try { if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') { await navigator.clipboard.write([new ClipboardItem({ 'image/png': g('pngOf')(item.url) })]); ok = true; } } catch {}
+        if (ok) { note('복사했어요. 카카오톡 입력창을 길게 눌러 [붙여넣기] 하세요.'); return; }
+        try { if (!document.getElementById('preview')?.open) window.show(item); } catch {}
+        note('이미지를 길게 눌러 [이미지 복사] 또는 [공유]를 고른 뒤 카카오톡에 붙여넣으세요.');
+      };
+      return;
+    }
     copyBtn.textContent = '카톡 공유';
     copyBtn.title = '공유 창에서 카카오톡을 고르면 바로 보내져요';
     copyBtn.onclick = event => { event.preventDefault(); event.stopPropagation(); shareNow(item); };
