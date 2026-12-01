@@ -545,6 +545,39 @@ function groupCoverageFolders() {
     if (sorted.some((row, index) => row !== rows[index])) host.append(...sorted);
   }
   const classify = button => groups.find(([, pattern]) => pattern.test(folderLabel(button)));
+  // 관리자: 왼쪽 폴더의 ＋ 를 누르면 그 폴더가 선택된 업로드 창이 바로 열립니다.
+  const quickStyle = document.createElement('style');
+  quickStyle.textContent = '#folderPanel [data-quick-upload]{display:none;position:absolute;inset-inline-end:4px;top:50%;transform:translateY(-50%);width:24px;height:24px;border-radius:50%;background:#ad1234;color:#fff;font-size:17px;font-weight:800;line-height:24px;text-align:center;z-index:3;cursor:pointer;box-shadow:0 1px 3px #0003}body.ga-admin #folderPanel button:hover>[data-quick-upload],body.ga-admin #folderPanel button:focus-visible>[data-quick-upload],body.ga-admin #folderPanel button[aria-pressed=true]>[data-quick-upload],body.ga-admin #folderPanel button.active>[data-quick-upload]{display:block}';
+  document.head.append(quickStyle);
+  const isActiveFolder = button => button.getAttribute('aria-pressed') === 'true' || button.classList.contains('active');
+  function quickUpload(button) {
+    const december = !!button.dataset.decemberIssues;
+    if (!december && !isActiveFolder(button)) button.click();
+    setTimeout(() => {
+      const open = document.getElementById('openUpload');
+      if (!open) return;
+      open.click();
+      if (december) {
+        const big = document.getElementById('upBig');
+        const option = big && [...big.options].find(item => /12월.*영업.*이슈/.test(item.dataset.originalLabel || item.textContent));
+        if (option) { big.value = option.value; big.dispatchEvent(new Event('change')); }
+      }
+    }, 60);
+  }
+  function addQuickUpload() {
+    for (const button of panel.querySelectorAll('button')) {
+      if (button.querySelector(':scope > [data-quick-upload]') || isAllFolder(button)) continue;
+      folderLabel(button);
+      const plus = document.createElement('span');
+      plus.dataset.quickUpload = '';
+      plus.textContent = '+';
+      plus.title = '이 폴더에 파일 추가';
+      plus.setAttribute('role', 'button');
+      plus.setAttribute('aria-label', '이 폴더에 파일 추가');
+      plus.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); quickUpload(button); });
+      button.prepend(plus);
+    }
+  }
   const observer = new MutationObserver(renderGroups);
   function renderGroups() {
     observer.disconnect();
@@ -553,6 +586,7 @@ function groupCoverageFolders() {
       if (!buttons.length) {
         formatFolderLabels();
         updateCoverageCounts();
+        addQuickUpload();
         return;
       }
       let host = buttons[0].parentElement;
@@ -595,6 +629,7 @@ function groupCoverageFolders() {
       orderFolders(host);
       formatFolderLabels();
       updateCoverageCounts();
+      addQuickUpload();
     } finally {
       observer.observe(panel, { childList: true, subtree: true });
     }
@@ -640,13 +675,63 @@ function groupCoverageFolders() {
         }
         select.replaceChildren(...nodes, ...tail);
         select.value = current;
-        if (wasFirst && select.selectedIndex !== 0) { select.selectedIndex = 0; select.dispatchEvent(new Event('change')); }
+        if (wasFirst && !document.getElementById('category')?.value && select.selectedIndex !== 0) { select.selectedIndex = 0; select.dispatchEvent(new Event('change')); }
       } finally {
         watcher.takeRecords();
         watcher.observe(select, { childList: true });
       }
     }
     arrange();
+  })();
+  // 이미지 미리보기 위쪽에 파일 위치(상위 › 하위 폴더)를 표시합니다.
+  (function showPreviewLocation() {
+    const original = window.show;
+    if (typeof original !== 'function' || original.withLocation) return;
+    const categorySelect = document.getElementById('category');
+    const clean = text => String(text || '')
+      .replace(/^[\s └]+/, '')
+      .replace(/^\d+(?:-\d+)?\.\s*/, '')
+      .replace(/^\[★\]\s*(?:New\s*)?/i, '')
+      .replace(/^▶\s*(?=보\.메\.라)/, '')
+      .trim();
+    function locationOf(category) {
+      if (!category) return '';
+      let parts;
+      if (String(category).startsWith('f:')) parts = category.slice(2).split('/');
+      else {
+        const option = categorySelect && [...categorySelect.options].find(item => item.value === category);
+        parts = [option ? option.textContent : category];
+      }
+      const top = parts[0].replace(/^[\s └]+/, '').trim();
+      const group = groups.find(([, pattern]) => pattern.test(top));
+      const named = !group && namedFolders.find(([pattern]) => pattern.test(top));
+      const path = [];
+      if (group) path.push(group[0]);
+      path.push(named ? named[1] : clean(top));
+      for (const part of parts.slice(1)) path.push(clean(part));
+      return path.filter(Boolean).join(' › ');
+    }
+    const withLocation = function (item, ...rest) {
+      const result = original.call(this, item, ...rest);
+      try {
+        const dialog = document.getElementById('preview');
+        if (dialog) {
+          let line = dialog.querySelector('[data-preview-location]');
+          if (!line) {
+            line = document.createElement('p');
+            line.dataset.previewLocation = '';
+            line.style.cssText = 'margin:0 52px 10px 0;font-weight:800;font-size:16px;color:#1652d9;line-height:1.4;word-break:keep-all';
+            dialog.prepend(line);
+          }
+          const label = locationOf(item && item.category);
+          line.textContent = label ? '📁 ' + label : '';
+          line.hidden = !label;
+        }
+      } catch {}
+      return result;
+    };
+    withLocation.withLocation = true;
+    window.show = withLocation;
   })();
   const path = document.getElementById('folderPath');
   if (!path) return;
