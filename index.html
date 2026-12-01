@@ -143,11 +143,46 @@ function installDriveUpload() {
   terms.after(button);
   const dialog = document.createElement('dialog');
   dialog.style.cssText = 'width:min(520px,92vw);border:1px solid #e3cfd6;border-radius:12px;padding:20px';
-  dialog.innerHTML = '<h2>자료 업로드</h2><form style="display:grid;gap:10px;margin-top:10px"><fieldset><legend>내 컴퓨터에서 파일 선택</legend><input name="files" type="file" aria-label="내 컴퓨터에서 이미지·PDF 선택" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf" multiple required><small style="display:block;margin-top:6px">이미지와 PDF를 한 번에 여러 개 선택할 수 있습니다.</small></fieldset><button type="button" data-connect>저장할 Google Drive 폴더 연결</button><label>상위 폴더 <select name="parent"></select></label><label>하위 폴더 <select name="child"></select></label><label>새 폴더 이름 <input name="folder" maxlength="100"></label><div><button type="button" data-add="parent">상위 폴더 추가</button> <button type="button" data-add="child">하위 폴더 추가</button></div><button type="submit">선택 자료 업로드</button></form><p role="status" aria-live="polite"></p><button type="button" data-close>닫기</button>';
+  dialog.innerHTML = "<h2 style=\"margin:0 0 16px\">자료 업로드</h2><form style=\"display:grid;gap:14px\"><strong>파일 (이미지·PDF, 파일당 20MB까지, 여러 개 한 번에 가능)</strong><div data-drop style=\"border:2px dashed #caa1ad;border-radius:12px;background:#faf5f7;padding:20px;text-align:center\"><strong>여기로 파일을 끌어다 놓거나</strong><p><button type=\"button\" data-pick style=\"padding:10px 14px;background:#ad1234;color:white;border:0;border-radius:8px;font:inherit\">파일 여러 개 선택</button></p><input hidden name=\"files\" type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf\" multiple><small>Ctrl 또는 Shift를 눌러 여러 개를 고르거나 여러 번 나눠 추가할 수 있어요.</small><div data-files aria-live=\"polite\"></div></div><div style=\"display:grid;gap:10px;background:#faf5f7;border-radius:12px;padding:14px\"><label>① 상위 폴더 <select style=\"display:block;width:100%;padding:8px\" name=\"parent\"></select></label><label>② 하위 폴더 <select style=\"display:block;width:100%;padding:8px\" name=\"child\"></select></label><strong data-destination style=\"color:#1652d9\"></strong><label>새 폴더 이름 <input name=\"folder\" maxlength=\"100\"></label><div><button type=\"button\" data-add=\"parent\">상위 폴더 추가</button> <button type=\"button\" data-add=\"child\">하위 폴더 추가</button></div></div><label>제목 (비우면 파일 이름)<input style=\"display:block;width:100%\" name=\"title\" maxlength=\"160\"></label><label>날짜 표시 (선택)<input style=\"display:block;width:100%\" name=\"date\" type=\"date\"></label><label>검색어 (선택)<input style=\"display:block;width:100%\" name=\"keywords\" maxlength=\"200\"></label><button type=\"button\" data-connect>저장할 Google Drive 폴더 연결</button><button type=\"submit\">선택 자료 업로드</button></form><p role=\"status\" aria-live=\"polite\"></p><button type=\"button\" data-close>닫기</button>";
   document.body.append(dialog);
   const form = dialog.querySelector('form');
   const status = dialog.querySelector('[role=status]');
   const { parent, child, folder, files } = Object.fromEntries([...form.elements].filter(e=>e.name).map(e=>[e.name,e]));
+
+  const drop = dialog.querySelector('[data-drop]');
+  const fileList = dialog.querySelector('[data-files]');
+  const destinationLabel = dialog.querySelector('[data-destination]');
+  const allowed = new Set(['image/png','image/jpeg','image/webp','image/gif','application/pdf']);
+  let selectedFiles = [];
+  function renderFiles() {
+    fileList.replaceChildren(...selectedFiles.map((file,index)=>{
+      const row=document.createElement('div');
+      const remove=document.createElement('button');
+      remove.type='button'; remove.textContent='제거'; remove.setAttribute('aria-label',file.name+' 제거');
+      remove.onclick=()=>{if(!pending){selectedFiles.splice(index,1);renderFiles();}};
+      row.append(document.createTextNode(file.name+' '),remove);return row;
+    }));
+  }
+  function addFiles(incoming) {
+    if(pending)return;
+    const rejected=[];
+    for(const file of incoming){
+      if(!allowed.has(file.type)||file.size>20*1024*1024){rejected.push(file.name);continue;}
+      if(!selectedFiles.some(item=>item.name===file.name&&item.size===file.size&&item.lastModified===file.lastModified))selectedFiles.push(file);
+    }
+    status.textContent=rejected.length?'형식 또는 20MB 제한으로 제외: '+rejected.join(', '):'';
+    renderFiles();
+  }
+  function showDestination() {
+    const sub=child.value?child.selectedOptions[0]?.text:'';
+    destinationLabel.textContent='넣을 위치: '+([parent.value,sub].filter(Boolean).join(' > ')||'상위 폴더를 선택해 주세요');
+  }
+  dialog.querySelector('[data-pick]').onclick=()=>files.click();
+  files.onchange=()=>{addFiles(files.files);files.value='';};
+  drop.ondragover=event=>event.preventDefault();
+  drop.ondrop=event=>{event.preventDefault();addFiles(event.dataTransfer.files);};
+  child.onchange=showDestination;
+
   const project = '201435234459';
   const mime = 'application/vnd.google-apps.folder';
   let root = '', token = '', pending = false, scripts;
@@ -163,7 +198,7 @@ function installDriveUpload() {
   }
   async function run(action){if(pending)return;pending=true;try{await action();}catch(error){status.textContent=error.message||'작업을 완료하지 못했습니다.';}finally{pending=false;}}
   async function list(id){let result=[],pageToken='';do{const query=new URLSearchParams({q:"'"+id+"' in parents and trashed=false and mimeType='"+mime+"'",fields:'nextPageToken,files(id,name)',orderBy:'name',pageSize:'100',supportsAllDrives:'true',includeItemsFromAllDrives:'true'});if(pageToken)query.set('pageToken',pageToken);const data=await request(drive+'files?'+query);result.push(...data.files);pageToken=data.nextPageToken;}while(pageToken);return result;}
-  function options(select, records){select.replaceChildren(new Option('선택 안 함',''),...records.map(item=>new Option(item.name,item.id)));}
+  function options(select, records){select.replaceChildren(new Option(select===child?'(하위 폴더 없이 바로 넣기)':'상위 폴더 선택',''),...records.map(item=>new Option(item.name,item.id)));}
   let driveParents = [];
   function dashboardParents() {
     const panel = document.getElementById('folderPanel');
@@ -178,6 +213,8 @@ function installDriveUpload() {
     const names = [...new Set([...dashboardParents(), ...driveParents.map(item => item.name)])];
     options(parent,names.map(name=>({name,id:name})));
     if(names.includes(selected))parent.value=selected;
+    else parent.value=names.find(name=>/^12월.*영업.*이슈$/.test(name))||'';
+    showDestination();
   }
   async function createFolder(name, base) {
     return request(drive+'files?supportsAllDrives=true',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:mime,parents:[base]})});
@@ -197,6 +234,7 @@ function installDriveUpload() {
     options(child,[]);
     const item=driveParents.find(entry=>entry.name===parent.value);
     if(token&&item)options(child,await list(item.id));
+    showDestination();
   }
   parent.onchange=()=>run(loadChildren);
   dialog.querySelector('[data-connect]').onclick=()=>run(async()=>{
@@ -222,18 +260,23 @@ function installDriveUpload() {
     const created=await createFolder(name,base);
     if(isChild){options(child,[...existing,created]);child.value=created.id;}
     else{driveParents=[...existing,created];refreshParents(created.name);options(child,[]);}
-    folder.value='';status.textContent='폴더를 추가했습니다.';
+    folder.value='';showDestination();status.textContent='폴더를 추가했습니다.';
   });
   form.onsubmit=event=>{event.preventDefault();run(async()=>{
     if(!token||!root)throw Error('먼저 Google Drive 기준 폴더를 연결해 주세요.');
     const destination=child.value||await resolveParent();
-    const queue=[...files.files];let done=0;
+    const queue=[...selectedFiles];
+    if(!queue.length)throw Error('이미지 또는 PDF를 선택해 주세요.');
+    const title=form.elements.title.value.trim();
+    const publicationDate=form.elements.date.value;
+    const keywords=form.elements.keywords.value.trim();
+    let done=0;
     for(const file of queue){try{
       if(!['image/png','image/jpeg','image/webp','image/gif','application/pdf'].includes(file.type))throw Error('지원하는 이미지 또는 PDF를 선택해 주세요.');
-      const data=new FormData();data.append('metadata',new Blob([JSON.stringify({name:file.name,mimeType:file.type,parents:[destination]})],{type:'application/json'}));data.append('file',file);
+      const data=new FormData();data.append('metadata',new Blob([JSON.stringify({name:title?(queue.length>1?title+' - '+file.name:title+(file.name.match(/\.[^.]+$/)?.[0]||'')):file.name,mimeType:file.type,parents:[destination],description:[publicationDate,keywords].filter(Boolean).join(' \n')})],{type:'application/json'}));data.append('file',file);
       await request('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true',{method:'POST',body:data});status.textContent=(++done)+' / '+queue.length+'개 업로드 완료';
-    }catch(error){const remaining=new DataTransfer();for(const item of queue.slice(done))remaining.items.add(item);files.files=remaining.files;throw Error(done+'개 업로드됨. '+error.message);}}
-    files.value='';
+    }catch(error){selectedFiles=queue.slice(done);renderFiles();throw Error(done+'개 업로드됨. '+error.message);}}
+    selectedFiles=[];renderFiles();
   });};
 }
 
