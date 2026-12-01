@@ -135,7 +135,7 @@ function installDriveUpload() {
   let root = '', token = '', pending = false, scripts;
   const drive = 'https://www.googleapis.com/drive/v3/';
   const load = src => new Promise((resolve,reject)=>{const script=document.createElement('script');script.src=src;script.onload=resolve;script.onerror=reject;document.head.append(script);});
-  button.addEventListener('click',()=>{dialog.showModal(); scripts ||= Promise.all([load('https://accounts.google.com/gsi/client'),load('https://apis.google.com/js/api.js').then(()=>new Promise(resolve=>gapi.load('picker',resolve)))]).catch(error=>{scripts=null;throw error;}); scripts.catch(()=>{status.textContent='Google 연결 모듈을 불러오지 못했습니다.';});});
+  button.addEventListener('click',()=>{refreshParents(); dialog.showModal(); scripts ||= Promise.all([load('https://accounts.google.com/gsi/client'),load('https://apis.google.com/js/api.js').then(()=>new Promise(resolve=>gapi.load('picker',resolve)))]).catch(error=>{scripts=null;throw error;}); scripts.catch(()=>{status.textContent='Google 연결 모듈을 불러오지 못했습니다.';});});
   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   async function request(url, options={}) {
     const response = await fetch(url,{...options,headers:{...options.headers,Authorization:'Bearer '+token}});
@@ -146,7 +146,40 @@ function installDriveUpload() {
   async function run(action){if(pending)return;pending=true;try{await action();}catch(error){status.textContent=error.message||'작업을 완료하지 못했습니다.';}finally{pending=false;}}
   async function list(id){let result=[],pageToken='';do{const query=new URLSearchParams({q:"'"+id+"' in parents and trashed=false and mimeType='"+mime+"'",fields:'nextPageToken,files(id,name)',orderBy:'name',pageSize:'100',supportsAllDrives:'true',includeItemsFromAllDrives:'true'});if(pageToken)query.set('pageToken',pageToken);const data=await request(drive+'files?'+query);result.push(...data.files);pageToken=data.nextPageToken;}while(pageToken);return result;}
   function options(select, records){select.replaceChildren(new Option('선택 안 함',''),...records.map(item=>new Option(item.name,item.id)));}
-  async function loadChildren(){options(child,parent.value?await list(parent.value):[]);}
+  let driveParents = [];
+  function dashboardParents() {
+    const panel = document.getElementById('folderPanel');
+    if (!panel) return [];
+    return [...panel.querySelectorAll('details[data-coverage], button')]
+      .filter(node => !node.closest('.coverage-subfolders'))
+      .map(node => node.dataset.coverage || node.title || node.textContent.trim().replace(/\s*[\d,]+\s*$/, ''))
+      .map(name => name.replace(/^\s*\d+(?:-\d+)?\.\s*/, '').trim())
+      .filter(name => name && !/^전체\s*자료$/.test(name));
+  }
+  function refreshParents(selected = parent.value) {
+    const names = [...new Set([...dashboardParents(), ...driveParents.map(item => item.name)])];
+    options(parent,names.map(name=>({name,id:name})));
+    if(names.includes(selected))parent.value=selected;
+  }
+  async function createFolder(name, base) {
+    return request(drive+'files?supportsAllDrives=true',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:mime,parents:[base]})});
+  }
+  async function resolveParent() {
+    if(!parent.value)throw Error('상위 폴더를 선택해 주세요.');
+    const name=parent.value;
+    driveParents=await list(root);
+    const matches=driveParents.filter(item=>item.name===name);
+    if(matches.length>1)throw Error('Drive에 같은 이름의 상위 폴더가 여러 개 있습니다. 이름을 구분해 주세요.');
+    if(matches.length)return matches[0].id;
+    const created=await createFolder(name,root);
+    driveParents.push(created);
+    return created.id;
+  }
+  async function loadChildren(){
+    options(child,[]);
+    const item=driveParents.find(entry=>entry.name===parent.value);
+    if(token&&item)options(child,await list(item.id));
+  }
   parent.onchange=()=>run(loadChildren);
   dialog.querySelector('[data-connect]').onclick=()=>run(async()=>{
     if (!window.google?.accounts?.oauth2 || !window.google?.picker){status.textContent='Google 연결을 준비하고 있습니다. 잠시 뒤 다시 눌러주세요.';return;}
@@ -158,20 +191,24 @@ function installDriveUpload() {
       if(data.action!==picker.Action.PICKED && data.action!==picker.Action.CANCEL)return;
       if(!dialog.open)dialog.showModal();
       if(data.action!==picker.Action.PICKED)return;
-      run(async()=>{root=data.docs[0].id;options(parent,await list(root));options(child,[]);status.textContent='선택한 기준 폴더: '+data.docs[0].name;});
+      run(async()=>{root=data.docs[0].id;driveParents=await list(root);refreshParents();await loadChildren();status.textContent='선택한 기준 폴더: '+data.docs[0].name;});
     }).build().setVisible(true);
   });
   for(const add of dialog.querySelectorAll('[data-add]'))add.onclick=()=>run(async()=>{
-    const base=add.dataset.add==='child'?parent.value:root;
-    if(!token||!base||!folder.value.trim())throw Error('기준 폴더와 새 폴더 이름을 입력해 주세요. 하위 폴더를 추가하려면 상위 폴더도 선택해 주세요.');
-    const created=await request(drive+'files?supportsAllDrives=true',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:folder.value.trim(),mimeType:mime,parents:[base]})});
-    const select=add.dataset.add==='child'?child:parent;
-    select.add(new Option(created.name,created.id));select.value=created.id;if(select===parent)options(child,[]);
+    const name=folder.value.trim();
+    if(!token||!root||!name)throw Error('기준 폴더를 연결하고 새 폴더 이름을 입력해 주세요.');
+    const isChild=add.dataset.add==='child';
+    const base=isChild?await resolveParent():root;
+    const existing=await list(base);
+    if(existing.some(item=>item.name===name))throw Error('같은 이름의 폴더가 이미 있습니다.');
+    const created=await createFolder(name,base);
+    if(isChild){options(child,[...existing,created]);child.value=created.id;}
+    else{driveParents=[...existing,created];refreshParents(created.name);options(child,[]);}
     folder.value='';status.textContent='폴더를 추가했습니다.';
   });
   form.onsubmit=event=>{event.preventDefault();run(async()=>{
-    const destination=child.value||parent.value||root;
-    if(!token||!destination)throw Error('먼저 Google Drive 기준 폴더를 연결해 주세요.');
+    if(!token||!root)throw Error('먼저 Google Drive 기준 폴더를 연결해 주세요.');
+    const destination=child.value||await resolveParent();
     const queue=[...files.files];let done=0;
     for(const file of queue){try{
       if(!['image/png','image/jpeg','image/webp','image/gif','application/pdf'].includes(file.type))throw Error('지원하는 이미지 또는 PDF를 선택해 주세요.');
