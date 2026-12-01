@@ -600,6 +600,54 @@ function groupCoverageFolders() {
     }
   }
   renderGroups();
+  // 업로드 창의 '상위 폴더' 목록을 왼쪽 폴더 화면과 같은 순서·묶음으로 맞춥니다(값은 그대로 두고 순서와 이름만 바꿈).
+  (function orderUploadParents() {
+    const select = document.getElementById('upBig');
+    if (!select) return;
+    const NEW_VALUE = '__new__';
+    const display = name => name
+      .replace(/^\d+(?:-\d+)?\.\s*/, '')
+      .replace(/^\[★\]\s*(?:New\s*)?/i, '')
+      .replace(/^▶\s*(?=보\.메\.라)/, '');
+    const watcher = new MutationObserver(arrange);
+    function arrange() {
+      watcher.disconnect();
+      try {
+        const options = [...select.options];
+        if (!options.length) return;
+        const current = select.value, wasFirst = select.selectedIndex === 0;
+        const items = [], tail = [];
+        for (const option of options) {
+          if (option.value === NEW_VALUE) { tail.push(option); continue; }
+          if (!('originalLabel' in option.dataset)) option.dataset.originalLabel = option.textContent;
+          const name = option.dataset.originalLabel.replace(/^■\s*/, '').trim();
+          let rank = 1000, group = null, label = display(name);
+          const groupIndex = groups.findIndex(([, pattern]) => pattern.test(name));
+          const namedIndex = namedFolders.findIndex(([pattern]) => pattern.test(name));
+          if (/12월.*영업.*이슈/.test(name)) rank = 1;
+          else if (groupIndex >= 0) { rank = 2 + groupIndex; group = groups[groupIndex][0]; }
+          else if (namedIndex >= 0) { rank = 2 + groups.length + namedIndex; label = namedFolders[namedIndex][1]; }
+          if (option.textContent !== label) option.textContent = label;
+          items.push({ option, rank, group, index: items.length });
+        }
+        items.sort((a, b) => a.rank - b.rank || a.index - b.index);
+        const nodes = [];
+        let box = null;
+        for (const item of items) {
+          if (!item.group) { box = null; nodes.push(item.option); continue; }
+          if (!box || box.label !== item.group) { box = document.createElement('optgroup'); box.label = item.group; nodes.push(box); }
+          box.append(item.option);
+        }
+        select.replaceChildren(...nodes, ...tail);
+        select.value = current;
+        if (wasFirst && select.selectedIndex !== 0) { select.selectedIndex = 0; select.dispatchEvent(new Event('change')); }
+      } finally {
+        watcher.takeRecords();
+        watcher.observe(select, { childList: true });
+      }
+    }
+    arrange();
+  })();
   const path = document.getElementById('folderPath');
   if (!path) return;
   const originalCrumbs = new WeakMap();
