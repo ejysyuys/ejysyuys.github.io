@@ -114,6 +114,17 @@ async function boot(raw, name, admin) {
   window.claude = {use: async name => {
     if (name === 'downloads') return {save: async ({filename, data}) => {
       const blob = data instanceof Blob ? data : new Blob([data], {type: typeof data === 'string' ? 'text/html' : 'application/octet-stream'});
+      // PC 크롬·엣지: 바탕화면에서 시작하는 저장 창을 엽니다. 지원하지 않거나 막히면 기존 다운로드 방식으로 저장합니다.
+      if (window.showSaveFilePicker && !/Android|iPhone|iPad/i.test(navigator.userAgent)) {
+        try {
+          const handle = await window.showSaveFilePicker({suggestedName: filename, startIn: 'desktop', id: 'ga-save'});
+          const writable = await handle.createWritable();
+          await writable.write(blob); await writable.close();
+          return;
+        } catch (error) {
+          if (error && error.name === 'AbortError') throw Object.assign(new Error('declined'), {code: 'declined'});
+        }
+      }
       const url = URL.createObjectURL(blob), a = document.createElement('a');
       a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     }};
@@ -147,6 +158,8 @@ async function boot(raw, name, admin) {
   document.body.classList.toggle('ga-admin', isAdmin);
   userBar();
   groupCoverageFolders();
+  hidePdfExtras();
+  installIssueEditor();
   installAppShortcut();
   prepareImagePreviews();
 }
@@ -158,6 +171,31 @@ const shared = (() => {
   let state = null, loading = null;
   const L = {items: new Set(), edits: new Set(), folders: new Set()};
   const pendingParts = new Map();
+  // 빠른 업로드: 동시에 최대 3개, 목록 새로고침은 끝날 때 한 번에.
+  const LIMIT = 3; let active = 0; const waiting = [];
+  const slot = async () => { if (active >= LIMIT) await new Promise(resolve => waiting.push(resolve)); active++; };
+  const release = () => { active = Math.max(0, active - 1); const next = waiting.shift(); if (next) next(); };
+  const progress = {total: 0, done: 0, failed: []};
+  let refreshTimer = null, progressBox = null;
+  const scheduleRefresh = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => refresh(), 700); };
+  function showProgress() {
+    if (!progressBox) {
+      progressBox = document.createElement('div');
+      progressBox.style.cssText = 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:9999;background:#241a20;color:#fff;border-radius:10px;padding:12px 18px;font-weight:700;box-shadow:0 6px 18px #0005;max-width:92vw';
+      document.body.append(progressBox);
+    }
+    const finished = progress.done + progress.failed.length;
+    if (finished < progress.total) {
+      progressBox.textContent = '자료 올리는 중… ' + finished + ' / ' + progress.total + ' (이 창을 닫지 마세요)';
+      progressBox.hidden = false;
+      return;
+    }
+    progressBox.textContent = progress.failed.length ? progress.done + '개 완료, 실패: ' + progress.failed.join(', ') : progress.done + '개 자료를 모두 올렸어요.';
+    const failed = progress.failed.length;
+    progress.total = 0; progress.done = 0; progress.failed = [];
+    setTimeout(() => { if (!progress.total && progressBox) progressBox.hidden = true; }, failed ? 8000 : 3500);
+  }
+  window.addEventListener('beforeunload', event => { if (progress.total && progress.done + progress.failed.length < progress.total) { event.preventDefault(); event.returnValue = ''; } });
   const call = async body => { const r = await api({...body, t: savedToken()}); if (!r.ok) throw err_(r.err === 'forbidden' ? 'invalid_argument' : r.err || 'failed'); return r; };
   const itemsSnap = () => ({metadata: {fromCache: false}, docs: (state?.items || []).map(it => ({id: it.id, data: () => ({...it, assetId: it.id})}))});
   const editsSnap = () => ({metadata: {fromCache: false}, docs: Object.entries(state?.edits || {}).map(([k, v]) => ({id: k, data: () => v}))});
@@ -180,9 +218,14 @@ const shared = (() => {
         onSnapshot: name === 'items' ? listen(L.items, itemsSnap) : name === 'edits' ? listen(L.edits, editsSnap) : () => () => {},
         add: async meta => {
           if (name !== 'items') throw err_('invalid_argument');
-          const parts = pendingParts.get(meta.assetId); if (!parts) throw err_('expired');
-          const r = await call({a: 'up_commit', uid: meta.assetId, parts, meta: {title: meta.title, category: meta.category, sourceDate: meta.sourceDate, text: meta.text, issue: meta.issue}});
-          pendingParts.delete(meta.assetId); await refresh(); return {id: r.item.id};
+          const job = pendingParts.get(meta.assetId); if (!job) throw err_('expired');
+          pendingParts.delete(meta.assetId);
+          // 등록은 뒤에서 이어서 처리하고 바로 다음 파일로 넘어갑니다(동시에 최대 3개).
+          progress.total++; showProgress();
+          job.then(({uid, n}) => call({a: 'up_commit', uid, parts: n, meta: {title: meta.title, category: meta.category, sourceDate: meta.sourceDate, text: meta.text, issue: meta.issue}}))
+            .then(() => { progress.done++; }, () => { progress.failed.push(meta.name || meta.title || '파일'); })
+            .finally(() => { release(); scheduleRefresh(); showProgress(); });
+          return {id: meta.assetId};
         },
         doc: id => ({
           update: m => after(call(name === 'items' ? {a: 'item_upd', id, meta: m} : {a: 'edit_set', key: id, meta: m})),
@@ -200,23 +243,46 @@ const shared = (() => {
       const type = opts.type || file.type;
       if (!TYPES.includes(type)) throw err_('unsupported_type');
       if (file.size > 20 * 1024 * 1024) throw err_('too_large');
-      const key = await crypto.subtle.importKey('raw', RAW, 'AES-GCM', false, ['encrypt']);
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const ct = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, await file.arrayBuffer()));
-      const enc = new Uint8Array(12 + ct.length); enc.set(iv); enc.set(ct, 12);
-      const r = await call({a: 'up_begin', name: file.name, size: enc.length, type});
-      const CH = 3 * 1024 * 1024; let n = 0;
-      for (let o = 0; o < enc.length; o += CH, n++) {
-        const part = enc.subarray(o, o + CH); let bin = '';
-        for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
-        await call({a: 'up_chunk', uid: r.uid, n, data: btoa(bin)});
-      }
-      pendingParts.set(r.uid, n);
-      return {id: r.uid, contentType: type};
+      const tempId = 'local_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const job = (async () => {
+        await slot();
+        try {
+          const key = await crypto.subtle.importKey('raw', RAW, 'AES-GCM', false, ['encrypt']);
+          const iv = crypto.getRandomValues(new Uint8Array(12));
+          const ct = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, await file.arrayBuffer()));
+          const enc = new Uint8Array(12 + ct.length); enc.set(iv); enc.set(ct, 12);
+          const r = await call({a: 'up_begin', name: file.name, size: enc.length, type});
+          const CH = 3 * 1024 * 1024; let n = 0;
+          for (let o = 0; o < enc.length; o += CH, n++) {
+            const part = enc.subarray(o, o + CH); let bin = '';
+            for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
+            await call({a: 'up_chunk', uid: r.uid, n, data: btoa(bin)});
+          }
+          return {uid: r.uid, n};
+        } catch (error) { throw error; }
+      })();
+      job.catch(() => {});
+      pendingParts.set(tempId, job);
+      return {id: tempId, contentType: type};
     },
     async delete() {},
   };
-  return {db, assets, refresh};
+  // 새 폴더를 서버 폴더 목록에 바로 저장합니다(상위: parent 없음, 하위: parent 아래).
+  async function addFolder(parentValue, rawName) {
+    const name = String(rawName || '').replace(/\//g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!name) throw err_('invalid_argument');
+    if (parentValue && !String(parentValue).startsWith('f:')) throw err_('parent_not_folder');
+    const value = parentValue ? parentValue + '/' + name : 'f:' + name;
+    await refresh();
+    const folders = state?.folders || {order: [], extra: []};
+    const extra = (folders.extra || []).slice(), order = (folders.order || []).slice();
+    if (!extra.some(item => item.value === value)) extra.push(parentValue ? {value, name, parent: parentValue} : {value, name});
+    if (order.length && !order.includes(value)) order.push(value);
+    await call({a: 'folders', order, extra});
+    await refresh();
+    return value;
+  }
+  return {db, assets, refresh, addFolder};
 })();
 
 
@@ -391,6 +457,130 @@ function installDriveUpload() {
   });};
 }
 
+// 이슈 및 신담보: 관리자는 ＋로 자료를 추가하고 ×로 뺄 수 있습니다(설정은 서버에 저장되어 모두에게 같게 보임).
+function installIssueEditor() {
+  const box = document.getElementById('issueActions');
+  const section = document.getElementById('monthlyIssues');
+  if (!box || !section) return;
+  const SETTINGS_KEY = 'b99999';
+  let uploaded = [], hiddenTitles = [], settingsMeta = null;
+  const style = document.createElement('style');
+  style.textContent = '#issueActions .ga-issue-x{display:none;margin-inline-start:8px;width:20px;height:20px;line-height:18px;border-radius:50%;background:#fff;color:#ad1234;border:1px solid #ad1234;font-size:14px;font-weight:800;text-align:center;cursor:pointer;vertical-align:middle}body.ga-admin #issueActions .ga-issue-x{display:inline-block}#issueActions .ga-issue-add{display:none;min-width:44px;font-size:20px;font-weight:800;line-height:1}body.ga-admin #issueActions .ga-issue-add{display:inline-flex;align-items:center;justify-content:center}.ga-issue-menu{position:absolute;z-index:50;background:#fff;border:1px solid #e3cfd6;border-radius:10px;box-shadow:0 6px 18px #0002;padding:6px;display:grid;gap:4px;min-width:200px}.ga-issue-menu button{text-align:start;padding:9px 12px;border:0;border-radius:8px;background:#fff;font:inherit;cursor:pointer}.ga-issue-menu button:hover{background:#fbf0f3}';
+  document.head.append(style);
+  const titleOf = button => (button.dataset.gaTitle ??= button.textContent.trim());
+  function openItem(data) {
+    const item = { key: 'u:' + data.assetId, uploaded: true, name: String(data.name || data.title || '자료'), title: String(data.title || data.name || '자료'), category: String(data.category || ''), sourceDate: String(data.sourceDate || ''), text: String(data.text || ''), assetId: String(data.assetId || ''), pdf: String(data.contentType || data.type || '') === 'application/pdf', url: '/_blob/' + data.assetId, hidden: false, issue: true };
+    if (item.pdf && window.__openPdf) window.__openPdf(item); else if (window.show) window.show(item);
+  }
+  function removeX(onRemove) {
+    const x = document.createElement('span');
+    x.className = 'ga-issue-x'; x.textContent = '×'; x.title = '이슈에서 빼기'; x.setAttribute('role', 'button'); x.setAttribute('aria-label', '이슈에서 빼기');
+    x.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); onRemove(); });
+    return x;
+  }
+  async function saveHidden(list) {
+    hiddenTitles = list;
+    render();
+    try { await shared.db.collection('edits').doc(SETTINGS_KEY).set({ title: '이슈 설정', category: '', sourceDate: '', text: JSON.stringify({ hiddenIssues: list }), issue: false, hidden: true }); } catch {}
+  }
+  async function unflag(data) {
+    uploaded = uploaded.filter(item => item.assetId !== data.assetId);
+    render();
+    try { await shared.db.collection('items').doc(data.assetId).update({ title: data.title, category: data.category, sourceDate: data.sourceDate || '', text: data.text || '', issue: false }); } catch {}
+  }
+  function openUploadForIssue() {
+    const open = document.getElementById('openUpload');
+    if (!open) return;
+    open.click();
+    setTimeout(() => {
+      const check = document.getElementById('uploadIssue');
+      if (check) { check.checked = true; check.dispatchEvent(new Event('change', { bubbles: true })); }
+      const upper = document.querySelector('[data-ga-upper]');
+      const december = upper && [...upper.options].find(option => /12월.*영업.*이슈/.test(option.textContent));
+      if (december) { upper.value = december.value; upper.dispatchEvent(new Event('change')); }
+    }, 80);
+  }
+  function showMenu(anchor) {
+    document.querySelector('.ga-issue-menu')?.remove();
+    if (!hiddenTitles.length) { openUploadForIssue(); return; }
+    const menu = document.createElement('div');
+    menu.className = 'ga-issue-menu';
+    const add = (text, action) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.onclick = () => { menu.remove(); action(); }; menu.append(b); };
+    add('＋ 새 파일 올려서 이슈에 추가', openUploadForIssue);
+    for (const title of hiddenTitles) add('↺ 다시 보이기: ' + title, () => saveHidden(hiddenTitles.filter(t => t !== title)));
+    const rect = anchor.getBoundingClientRect();
+    menu.style.left = (rect.left + window.scrollX) + 'px';
+    menu.style.top = (rect.bottom + window.scrollY + 6) + 'px';
+    document.body.append(menu);
+    setTimeout(() => document.addEventListener('click', function close(event) { if (!menu.contains(event.target)) { menu.remove(); document.removeEventListener('click', close); } }), 0);
+  }
+  const watcher = new MutationObserver(render);
+  function render() {
+    watcher.disconnect();
+    try {
+      box.querySelectorAll('[data-ga-issue-own]').forEach(element => element.remove());
+      const base = [...box.children];
+      for (const button of base) {
+        const title = titleOf(button);
+        button.style.display = hiddenTitles.includes(title) ? 'none' : '';
+        if (!button.querySelector('.ga-issue-x')) button.append(removeX(() => saveHidden([...new Set([...hiddenTitles, title])])));
+      }
+      const sichaek = base.find(button => button.classList.contains('sichaek-btn'));
+      const own = uploaded.map(data => {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'action primary'; button.dataset.gaIssueOwn = '';
+        button.textContent = data.title || data.name || '자료';
+        button.addEventListener('click', () => openItem(data));
+        button.append(removeX(() => unflag(data)));
+        return button;
+      });
+      const plus = document.createElement('button');
+      plus.type = 'button'; plus.className = 'action ga-issue-add'; plus.dataset.gaIssueOwn = ''; plus.textContent = '＋'; plus.title = '이슈 및 신담보에 자료 추가';
+      plus.addEventListener('click', event => { event.stopPropagation(); showMenu(plus); });
+      if (sichaek) sichaek.before(...own, plus); else box.append(...own, plus);
+      section.hidden = !(own.length || base.some(button => button.style.display !== 'none') || isAdmin);
+    } finally {
+      watcher.observe(box, { childList: true });
+    }
+  }
+  shared.db.collection('items').onSnapshot(snap => {
+    uploaded = snap.docs.map(doc => doc.data()).filter(data => data.issue).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    render();
+  });
+  shared.db.collection('edits').onSnapshot(snap => {
+    const doc = snap.docs.find(item => item.id === SETTINGS_KEY);
+    settingsMeta = doc ? doc.data() : null;
+    try { hiddenTitles = (JSON.parse(settingsMeta?.text || '{}').hiddenIssues || []).filter(Boolean); } catch { hiddenTitles = []; }
+    render();
+  });
+  render();
+}
+
+// 'PDF 끌어서 첨부'와 'PDF 공유' 버튼을 숨깁니다(원본 저장·이미지 복사는 그대로).
+function hidePdfExtras() {
+  const style = document.createElement('style');
+  style.textContent = '.pdf-drag, [data-ga-hidden] { display: none !important; }';
+  document.head.append(style);
+  const hide = root => {
+    for (const button of (root.querySelectorAll ? root.querySelectorAll('button') : [])) {
+      if (!button.dataset.gaHidden && /^\s*PDF\s*공유\s*$/.test(button.textContent)) button.dataset.gaHidden = '';
+    }
+  };
+  hide(document);
+  // 저장 위치 안내 문구: PC 크롬·엣지는 바탕화면에서 시작하는 저장 창을 쓰므로 안내도 맞춰 바꿉니다.
+  if (window.showSaveFilePicker && !/Android|iPhone|iPad/i.test(navigator.userAgent)) {
+    for (const item of document.querySelectorAll('#kakaoGuide li')) {
+      if (/다운로드/.test(item.textContent)) item.innerHTML = '<b>파일</b>을 누르고 <b>바탕화면</b>(또는 저장할 때 고른 위치)에서 방금 저장한 파일을 골라요.';
+    }
+  }
+  new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches('button')) hide(node.parentElement || node); else hide(node);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+}
+
 function groupCoverageFolders() {
   const panel = document.getElementById('folderPanel');
   if (!panel) return;
@@ -412,6 +602,9 @@ function groupCoverageFolders() {
   style.textContent += '#folderPanel button.december-issues-folder { display:flex; padding:0 76px 0 12px; } #folderPanel details[data-coverage] > summary { gap:8px; } #folderPanel .coverage-count, #folderPanel [data-file-count] { font-weight:800; } #folderPanel details[data-coverage] > summary > span[aria-hidden], #folderPanel .december-folder-icon { position:relative; font-size:0; } #folderPanel details[data-coverage] > summary > span[aria-hidden]::before, #folderPanel .december-folder-icon::before { content:""; position:absolute; inset:3px 0 0; border-radius:3px; background:#eab740; } #folderPanel details[data-coverage] > summary > span[aria-hidden]::after, #folderPanel .december-folder-icon::after { content:""; position:absolute; inset:0 auto auto 0; width:10px; height:6px; border-radius:2px 2px 0 0; background:#eab740; }';
   document.head.append(style);
   const expanded = new Set();
+  // 화면에 보이는 이름만 바꿉니다(실제 폴더·자료 분류는 그대로).
+  const DISPLAY_NAMES = { '주택화재 가입제안서 설명서': '가입제안서' };
+  const displayName = text => DISPLAY_NAMES[String(text).trim()] || text;
   const namedFolders = [
     [/주택화재/, '주택화재'],
     [/상품별\s*가이드/, '상품별가이드'],
@@ -439,7 +632,7 @@ function groupCoverageFolders() {
       const rows = section.querySelector('.coverage-subfolders').children;
       const total = [...rows].reduce((sum, row) => {
         const button = row.matches('button') ? row : row.querySelector('button');
-        if (!button) return sum;
+        if (!button || isSubRow(button) || button.dataset.gaFlatKid !== undefined) return sum;
         const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
         const parts = [];
         while (walker.nextNode()) parts.push(walker.currentNode.data.trim());
@@ -476,7 +669,7 @@ function groupCoverageFolders() {
         bomera.data = '보.메.라';
         button.title = '보.메.라';
       }
-      if (!button.closest('details[data-coverage]')) {
+      if (!button.closest('details[data-coverage]') && !isSubRow(button)) {
         const destination = namedFolders.find(([pattern]) => pattern.test(originalLabel));
         const nameNode = destination && nodes.find(node => destination[0].test(node.data));
         if (nameNode) {
@@ -484,6 +677,7 @@ function groupCoverageFolders() {
           button.title = destination[1];
         }
       }
+      for (const node of nodes) { const renamed = displayName(node.data); if (renamed !== node.data) node.data = renamed; }
       const labelNode = nodes.find(node => /^\s*\d+(?:-\d+)?\.\s+/.test(node.data));
       if (labelNode) labelNode.data = labelNode.data.replace(/^\s*\d+(?:-\d+)?\.\s+/, '');
       if (button.closest("details[data-coverage]")) {
@@ -552,6 +746,43 @@ function groupCoverageFolders() {
   }
   const classify = button => groups.find(([, pattern]) => pattern.test(folderLabel(button)));
   const isSubRow = element => !!(element && element.matches && element.matches('.sub, .sub2, .sub3'));
+  // 이 묶음 안의 폴더는 모두 같은 단계(하위 폴더)로 보여 줍니다.
+  const FLAT_GROUPS = ['간병인'];
+  const flatStyle = document.createElement('style');
+  flatStyle.textContent = ['#subFolders { display: none !important; }','#folderPanel > button, #folderPanel > details[data-coverage] > summary { padding-inline-start: 12px !important; font-weight: 800 !important; color: #26242c !important; font-size: 16px !important; }','#folderPanel > button.active, #folderPanel > button[aria-pressed=true] { color: #941333 !important; }','#folderPanel .coverage-subfolders > button, #folderPanel > button.sub { padding-inline-start: 40px !important; font-weight: 600 !important; font-size: 15px !important; color: #3d3940 !important; }','#folderPanel .coverage-subfolders > button.sub, #folderPanel > button.sub2 { padding-inline-start: 66px !important; font-size: 14px !important; }','#folderPanel > button.sub3 { padding-inline-start: 92px !important; font-size: 14px !important; }','#folderPanel details.ga-flat .coverage-subfolders > button { padding-inline-start: 40px !important; font-size: 15px !important; }','#folderPanel details.ga-flat .coverage-subfolders > button[data-folder-arrow]::before { content: none !important; }','#folderPanel .coverage-subfolders > button .folder-ico, #folderPanel > button.sub .folder-ico, #folderPanel > button.sub2 .folder-ico, #folderPanel > button.sub3 .folder-ico { transform: scale(.82); }','#folderPanel .coverage-subfolders > button.active, #folderPanel > button.sub.active { color: #941333 !important; }'].join(' ');
+  document.head.append(flatStyle);
+  function flattenGroups() {
+    for (const name of FLAT_GROUPS) {
+      const section = [...panel.querySelectorAll('details[data-coverage]')].find(item => item.dataset.coverage === name);
+      if (!section) continue;
+      section.classList.add('ga-flat');
+      const list = section.querySelector('.coverage-subfolders');
+      list.querySelectorAll('[data-ga-flat-kid]').forEach(element => element.remove());
+      if (list.querySelector('button.sub')) continue;
+      for (const button of [...list.children].filter(child => child.matches('button') && !isSubRow(child))) {
+        const node = folderNodes().find(item => item.name === folderLabel(button));
+        if (!node || !(node.kids || []).length) continue;
+        const depth = node.value.split('/').length + 1;
+        const rows = node.kids.filter(kid => kid.value.split('/').length === depth).map(kid => {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'folder-row';
+          row.dataset.gaFlatKid = '';
+          row.title = kid.name;
+          row.innerHTML = '<span class="folder-ico" aria-hidden="true"></span><span class="folder-name"></span>';
+          row.querySelector('.folder-name').textContent = cleanDisplay(kid.name);
+          row.addEventListener('click', () => {
+            const select = document.getElementById('category');
+            if (!select) return;
+            select.value = kid.value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+          return row;
+        });
+        button.after(...rows);
+      }
+    }
+  }
   // 관리자: 왼쪽 폴더의 ＋ 를 누르면 그 폴더가 선택된 업로드 창이 바로 열립니다.
   const quickStyle = document.createElement('style');
   quickStyle.textContent = '#folderPanel [data-quick-upload]{display:none;position:absolute;inset-inline-end:4px;top:50%;transform:translateY(-50%);width:24px;height:24px;border-radius:50%;background:#ad1234;color:#fff;font-size:17px;font-weight:800;line-height:24px;text-align:center;z-index:3;cursor:pointer;box-shadow:0 1px 3px #0003}body.ga-admin #folderPanel button:hover>[data-quick-upload],body.ga-admin #folderPanel button:focus-visible>[data-quick-upload],body.ga-admin #folderPanel button[aria-pressed=true]>[data-quick-upload],body.ga-admin #folderPanel button.active>[data-quick-upload]{display:block}';
@@ -593,6 +824,7 @@ function groupCoverageFolders() {
       const buttons = [...panel.querySelectorAll('button')].filter(button => !button.closest('details[data-coverage]') && classify(button));
       if (!buttons.length) {
         formatFolderLabels();
+        flattenGroups();
         updateCoverageCounts();
         addQuickUpload();
         return;
@@ -643,6 +875,7 @@ function groupCoverageFolders() {
       anchor.remove();
       orderFolders(host);
       formatFolderLabels();
+      flattenGroups();
       updateCoverageCounts();
       addQuickUpload();
     } finally {
@@ -656,6 +889,7 @@ function groupCoverageFolders() {
     .replace(/^\[★\]\s*(?:New\s*)?/i, '')
     .replace(/^▶\s*(?=보\.메\.라)/, '')
     .trim();
+  const cleanDisplay = text => displayName(cleanName(text));
   const folderNodes = () => window.__folderNodes || [];
   function topLabel(name) {
     const named = namedFolders.find(([pattern]) => pattern.test(name));
@@ -676,7 +910,8 @@ function groupCoverageFolders() {
       top = option ? option.textContent : value;
     }
     const group = groups.find(([, pattern]) => pattern.test(top));
-    return [...(group ? [group[0]] : []), topLabel(top), ...rest.map(cleanName)].filter(Boolean);
+    if (group && FLAT_GROUPS.includes(group[0]) && rest.length) return [group[0], cleanDisplay(rest[rest.length - 1])];
+    return [...(group ? [group[0]] : []), topLabel(top), ...rest.map(cleanDisplay)].filter(Boolean);
   }
   // 업로드 창: '자료 분류' 한 줄 목록 대신 ① 상위 폴더 / ② 하위 폴더 두 칸으로 고르게 합니다(저장 값은 기존 '자료 분류'에 그대로 넣음).
   let chooseUploadFolder = null;
@@ -707,13 +942,14 @@ function groupCoverageFolders() {
     function lowers(upper) {
       const out = [];
       for (const member of upper.members) {
+        const flat = upper.group && FLAT_GROUPS.includes(upper.label);
         if (exists(member.value)) out.push([member.value, upper.group ? cleanName(member.name) : '(하위 폴더 없이 바로 넣기)']);
         else if (upper.group) out.push(['', cleanName(member.name), true]);
         for (const kid of member.kids || []) {
           if (!exists(kid.value)) continue;
           const parts = kid.value.slice(member.value.length + 1).split('/');
           const depth = upper.group ? parts.length : parts.length - 1;
-          out.push([kid.value, '   '.repeat(depth) + '└ ' + cleanName(parts[parts.length - 1])]);
+          out.push([kid.value, flat ? cleanDisplay(parts[parts.length - 1]) : '   '.repeat(depth) + '└ ' + cleanDisplay(parts[parts.length - 1])]);
         }
       }
       return out;
@@ -721,17 +957,70 @@ function groupCoverageFolders() {
     const box = document.createElement('div');
     box.dataset.gaFolders = '';
     box.style.cssText = 'display:grid;gap:10px;background:#faf5f7;border:1px solid #efe1e6;border-radius:12px;padding:14px;margin:8px 0 4px';
-    box.innerHTML = '<label style="display:grid;gap:6px;font-weight:800">① 상위 폴더<select data-ga-upper style="width:100%;min-height:46px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400"></select></label><label style="display:grid;gap:6px;font-weight:800">② 하위 폴더<select data-ga-lower style="width:100%;min-height:46px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400"></select></label><strong data-ga-where style="color:#1652d9"></strong>';
+    box.innerHTML = '<label style="display:grid;gap:6px;font-weight:800">① 상위 폴더<select data-ga-upper style="width:100%;min-height:46px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400"></select></label><label style="display:grid;gap:6px;font-weight:800">② 하위 폴더<select data-ga-lower style="width:100%;min-height:46px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400"></select></label><strong data-ga-where style="color:#1652d9"></strong>'
+      + '<div data-ga-new style="display:none;gap:8px;border-top:1px dashed #e3cfd6;padding-top:10px"><strong data-ga-new-title></strong><select data-ga-new-parent style="width:100%;min-height:42px;padding:6px 10px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit"></select><div style="display:flex;gap:8px"><input data-ga-new-name maxlength="60" placeholder="새 폴더 이름" style="flex:1;min-height:42px;padding:6px 12px;border:1px solid #8d8389;border-radius:10px;font:inherit"><button type="button" data-ga-new-make class="action primary" style="padding:8px 14px">만들기</button></div><small data-ga-new-status style="color:#8a1230"></small></div>';
     const upperSelect = box.querySelector('[data-ga-upper]');
     const lowerSelect = box.querySelector('[data-ga-lower]');
     const where = box.querySelector('[data-ga-where]');
     const label = dialog.querySelector('label[for="uploadCategory"]');
+    const NEW_TOP = '__new_top__', NEW_SUB = '__new_sub__';
+    const newBox = box.querySelector('[data-ga-new]');
+    const newTitle = box.querySelector('[data-ga-new-title]');
+    const newParent = box.querySelector('[data-ga-new-parent]');
+    const newName = box.querySelector('[data-ga-new-name]');
+    const newStatus = box.querySelector('[data-ga-new-status]');
+    function parentChoices(upper) {
+      const out = [];
+      for (const member of (upper ? upper.members : [])) {
+        if (String(member.value).startsWith('f:')) out.push([member.value, cleanDisplay(member.name)]);
+        for (const kid of member.kids || []) if (kid.value.split('/').length === member.value.split('/').length + 1) out.push([kid.value, '\u00a0\u00a0\u00a0└ ' + cleanDisplay(kid.name)]);
+      }
+      return out;
+    }
+    function updateNewBox() {
+      const top = upperSelect.value === NEW_TOP, sub = lowerSelect.value === NEW_SUB;
+      newBox.style.display = top || sub ? 'grid' : 'none';
+      newStatus.textContent = '';
+      if (top) { newTitle.textContent = '새 상위 폴더 만들기'; newParent.hidden = true; return; }
+      if (!sub) return;
+      const upper = list.find(item => item.key === upperSelect.value);
+      const choices = parentChoices(upper);
+      newTitle.textContent = '새 하위 폴더 만들기 — 만들 위치를 고르세요';
+      newParent.replaceChildren(...choices.map(([value, text]) => new Option(text + ' 아래에', value)));
+      newParent.hidden = choices.length <= 1;
+      if (!choices.length) newStatus.textContent = '이 폴더 아래에는 새 폴더를 만들 수 없어요. 새 상위 폴더로 만들어 주세요.';
+    }
+    async function makeFolder() {
+      const text = newName.value.trim();
+      if (!text) { newStatus.textContent = '새 폴더 이름을 적어 주세요.'; newName.focus(); return; }
+      const parentValue = upperSelect.value === NEW_TOP ? '' : newParent.value;
+      if (upperSelect.value !== NEW_TOP && !parentValue) return;
+      newStatus.textContent = '폴더를 만드는 중…';
+      try {
+        const value = await shared.addFolder(parentValue, text);
+        for (let i = 0; i < 50 && !exists(value); i++) await new Promise(resolve => setTimeout(resolve, 100));
+        newName.value = '';
+        choose(value);
+        newStatus.textContent = '';
+      } catch (error) {
+        newStatus.textContent = '폴더를 만들지 못했어요. 잠시 후 다시 해 주세요.';
+      }
+    }
+    box.querySelector('[data-ga-new-make]').addEventListener('click', makeFolder);
+    dialog.addEventListener('submit', event => {
+      if (upperSelect.value === NEW_TOP || lowerSelect.value === NEW_SUB) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        newStatus.textContent = '먼저 [만들기]를 눌러 새 폴더를 만든 뒤 올려 주세요.';
+      }
+    }, true);
+    newName.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); makeFolder(); } });
     category.after(box);
     category.style.display = 'none';
     if (label) label.style.display = 'none';
     let list = [];
     function apply() {
-      const value = lowerSelect.value;
+      updateNewBox();
+      const value = upperSelect.value === NEW_TOP || lowerSelect.value === NEW_SUB ? '' : lowerSelect.value;
       if (value && category.value !== value) {
         category.value = value;
         category.dispatchEvent(new Event('input', { bubbles: true }));
@@ -742,13 +1031,15 @@ function groupCoverageFolders() {
     function fillLower(preferred) {
       const upper = list.find(item => item.key === upperSelect.value);
       lowerSelect.replaceChildren(...(upper ? lowers(upper) : []).map(([value, text, disabled]) => { const option = new Option(text, value); option.disabled = !!disabled; return option; }));
+      if (upper) lowerSelect.append(new Option('＋ 새 하위 폴더 만들기', NEW_SUB));
+      lowerSelect.parentElement.style.display = upperSelect.value === NEW_TOP ? 'none' : 'grid';
       if (preferred && [...lowerSelect.options].some(option => option.value === preferred)) lowerSelect.value = preferred;
       else { const first = [...lowerSelect.options].find(option => !option.disabled); if (first) lowerSelect.value = first.value; }
       apply();
     }
     function choose(value) {
       list = uppers();
-      upperSelect.replaceChildren(...list.map(item => new Option(item.label, item.key)));
+      upperSelect.replaceChildren(...list.map(item => new Option(item.label, item.key)), new Option('＋ 새 상위 폴더 만들기', NEW_TOP));
       const upper = list.find(item => value && lowers(item).some(([v]) => v === value)) || list[0];
       if (!upper) return;
       upperSelect.value = upper.key;
@@ -756,9 +1047,129 @@ function groupCoverageFolders() {
     }
     upperSelect.addEventListener('change', () => fillLower());
     lowerSelect.addEventListener('change', apply);
-    new MutationObserver(() => { if (dialog.open) choose(category.value); }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+    const preferred = () => { const filter = document.getElementById('category')?.value; return filter && exists(filter) ? filter : ''; };
+    new MutationObserver(() => { if (dialog.open) choose(preferred()); }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
     chooseUploadFolder = choose;
-    if (dialog.open) choose(category.value);
+    if (dialog.open) choose(preferred());
+  })();
+  // 폴더 관리: ① 상위 폴더 / ② 하위 폴더 위치를 골라 새 폴더를 만들고, 목록 이름도 왼쪽 폴더와 같게 보여 줍니다.
+  (function folderManagerTwoLevel() {
+    const dialog = document.getElementById('folderManager');
+    const parent = document.getElementById('fmParent');
+    const name = document.getElementById('fmName');
+    if (!dialog || !parent || !name || dialog.querySelector('[data-ga-fm]')) return;
+    const TOP = '__top__';
+    const exists = value => [...parent.options].some(option => option.value === value);
+    function uppers() {
+      const entries = folderNodes().filter(node => exists(node.value) || (node.kids || []).some(kid => exists(kid.value))).map((node, index) => {
+        const groupIndex = groups.findIndex(([, pattern]) => pattern.test(node.name));
+        const namedIndex = namedFolders.findIndex(([pattern]) => pattern.test(node.name));
+        let rank = 1000 + index, key = node.value, label = topLabel(node.name);
+        if (/12월.*영업.*이슈/.test(node.name)) rank = 1;
+        else if (groupIndex >= 0) { rank = 2 + groupIndex; key = 'group:' + groups[groupIndex][0]; label = groups[groupIndex][0]; }
+        else if (namedIndex >= 0) rank = 2 + groups.length + namedIndex;
+        return { node, index, rank, key, label, group: groupIndex >= 0 };
+      });
+      entries.sort((a, b) => a.rank - b.rank || a.index - b.index);
+      const list = [];
+      for (const entry of entries) {
+        let upper = list.find(item => item.key === entry.key);
+        if (!upper) { upper = { key: entry.key, label: entry.label, group: entry.group, members: [] }; list.push(upper); }
+        upper.members.push(entry.node);
+      }
+      return list;
+    }
+    function places(upper) {
+      const out = [];
+      for (const member of upper.members) {
+        if (exists(member.value)) out.push([member.value, upper.group ? cleanDisplay(member.name) + ' 아래에' : '(이 폴더 바로 아래에)']);
+        for (const kid of member.kids || []) {
+          if (!exists(kid.value)) continue;
+          const parts = kid.value.slice(member.value.length + 1).split('/');
+          const depth = upper.group ? parts.length : parts.length - 1;
+          out.push([kid.value, '   '.repeat(depth) + '└ ' + cleanDisplay(parts[parts.length - 1]) + ' 아래에']);
+        }
+      }
+      return out;
+    }
+    const box = document.createElement('div');
+    box.dataset.gaFm = '';
+    box.style.cssText = 'display:grid;gap:10px;background:#faf5f7;border:1px solid #efe1e6;border-radius:12px;padding:14px;margin:0 0 12px';
+    const field = 'width:100%;min-height:44px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400';
+    box.innerHTML = '<label style="display:grid;gap:6px;font-weight:800">새 폴더 이름<input data-fm-name maxlength="60" placeholder="예: 1월 영업이슈" style="' + field + '"></label>'
+      + '<label style="display:grid;gap:6px;font-weight:800">① 상위 폴더<select data-fm-upper style="' + field + '"></select></label>'
+      + '<label data-fm-lower-label style="display:grid;gap:6px;font-weight:800">② 하위 폴더 위치<select data-fm-lower style="' + field + '"></select></label>'
+      + '<strong data-fm-where style="color:#1652d9"></strong>'
+      + '<button type="button" data-fm-add class="action primary" style="justify-self:start;padding:10px 16px">폴더 추가</button>';
+    const addRow = dialog.querySelector('.fm-add');
+    if (addRow) { addRow.before(box); addRow.style.display = 'none'; } else dialog.querySelector('h2')?.after(box);
+    const nameInput = box.querySelector('[data-fm-name]');
+    const upperSelect = box.querySelector('[data-fm-upper]');
+    const lowerSelect = box.querySelector('[data-fm-lower]');
+    const lowerLabel = box.querySelector('[data-fm-lower-label]');
+    const where = box.querySelector('[data-fm-where]');
+    let list = [];
+    function showWhere() {
+      const newName = nameInput.value.trim() || '새 폴더';
+      const value = upperSelect.value === TOP ? '' : lowerSelect.value;
+      where.textContent = '만들 위치: ' + (value ? folderPath(value).join(' › ') + ' › ' : '') + newName + (value ? '' : ' (새 상위 폴더)');
+    }
+    function fillLower() {
+      const isTop = upperSelect.value === TOP;
+      lowerLabel.style.display = isTop ? 'none' : 'grid';
+      const upper = list.find(item => item.key === upperSelect.value);
+      lowerSelect.replaceChildren(...(upper ? places(upper) : []).map(([value, text]) => new Option(text, value)));
+      showWhere();
+    }
+    function refresh() {
+      list = uppers();
+      const keep = upperSelect.value;
+      upperSelect.replaceChildren(new Option('＋ 새 상위 폴더로 만들기', TOP), ...list.map(item => new Option(item.label, item.key)));
+      if ([...upperSelect.options].some(option => option.value === keep)) upperSelect.value = keep;
+      fillLower();
+    }
+    upperSelect.addEventListener('change', fillLower);
+    lowerSelect.addEventListener('change', showWhere);
+    nameInput.addEventListener('input', showWhere);
+    box.querySelector('[data-fm-add]').addEventListener('click', async () => {
+      const value = upperSelect.value === TOP ? '' : lowerSelect.value;
+      if (!nameInput.value.trim()) { nameInput.focus(); where.textContent = '새 폴더 이름을 적어 주세요.'; return; }
+      if (value && !String(value).startsWith('f:')) { where.textContent = '이 폴더 아래에는 새 폴더를 만들 수 없어요. 다른 위치를 골라 주세요.'; return; }
+      where.textContent = '폴더를 만드는 중…';
+      try {
+        await shared.addFolder(value, nameInput.value);
+        nameInput.value = '';
+        where.textContent = '폴더를 만들었어요.';
+        setTimeout(refresh, 300);
+      } catch (error) {
+        where.textContent = '폴더를 만들지 못했어요. 잠시 후 다시 해 주세요.';
+      }
+    });
+    // 아래 폴더 목록: 이름을 왼쪽 폴더와 같게 표시합니다.
+    const listBox = dialog.querySelector('.fm-list');
+    function relabel() {
+      if (!listBox) return;
+      let top = null;
+      for (const row of listBox.querySelectorAll('li')) {
+        const label = row.querySelector('.fm-name');
+        if (!label) continue;
+        if (!('rawName' in label.dataset)) label.dataset.rawName = label.textContent.replace(/^[\s └]+/, '').trim();
+        const raw = label.dataset.rawName;
+        const indent = parseFloat(row.style.paddingLeft) || 0;
+        let text;
+        if (!indent) {
+          top = folderNodes().find(node => node.name === raw) || null;
+          text = top ? folderPath(top.value).join(' › ') : cleanDisplay(raw);
+        } else {
+          text = '└ ' + cleanDisplay(raw);
+        }
+        if (label.textContent !== text) label.textContent = text;
+      }
+    }
+    if (listBox) new MutationObserver(relabel).observe(listBox, { childList: true, subtree: true, characterData: false });
+    new MutationObserver(() => { if (dialog.open) { refresh(); relabel(); } }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+    new MutationObserver(() => { if (dialog.open) refresh(); }).observe(parent, { childList: true });
+    if (dialog.open) { refresh(); relabel(); }
   })();
   // 이미지 미리보기 위쪽에 파일 위치(상위 › 하위 폴더)를 표시합니다.
   (function showPreviewLocation() {
@@ -813,7 +1224,8 @@ function groupCoverageFolders() {
           .replace(/^\d+(?:-\d+)?\.\s*/, '')
           .replace(/^\[★\]\s*(?:New\s*)?/i, '')
           .replace(/^▶\s*(?=보\.메\.라)/, '');
-        if (cleaned !== crumb.textContent.trim()) crumb.textContent = cleaned;
+        const shown = displayName(cleaned);
+        if (shown !== crumb.textContent.trim()) crumb.textContent = shown;
       }
     } finally {
       pathObserver.observe(path, { childList: true, subtree: true });
