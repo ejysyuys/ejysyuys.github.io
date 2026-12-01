@@ -153,7 +153,10 @@ function installDriveUpload() {
     const picker=google.picker;
     token=await new Promise((resolve,reject)=>google.accounts.oauth2.initTokenClient({client_id:"201435234459-iobmvl6qn7egivd9mur8f3iedpafd5mb.apps.googleusercontent.com",scope:'https://www.googleapis.com/auth/drive.file',callback:r=>r.access_token?resolve(r.access_token):reject(Error('Google 권한을 확인해 주세요.')),error_callback:()=>reject(Error('Google 연결 창이 닫혔거나 차단되었습니다.'))}).requestAccessToken());
     const view=new picker.DocsView().setIncludeFolders(true).setSelectFolderEnabled(true).setMimeTypes(mime);
+    dialog.close();
     new picker.PickerBuilder().addView(view).setAppId(project).setDeveloperKey("AIzaSyABDE6h4PfzNlKmcaGjPQ7s6tEE9HJSLyk").setOAuthToken(token).setOrigin(location.origin).setCallback(data=>{
+      if(data.action!==picker.Action.PICKED && data.action!==picker.Action.CANCEL)return;
+      if(!dialog.open)dialog.showModal();
       if(data.action!==picker.Action.PICKED)return;
       run(async()=>{root=data.docs[0].id;options(parent,await list(root));options(child,[]);status.textContent='선택한 기준 폴더: '+data.docs[0].name;});
     }).build().setVisible(true);
