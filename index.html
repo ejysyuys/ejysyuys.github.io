@@ -160,6 +160,8 @@ async function boot(raw, name, admin) {
   groupCoverageFolders();
   hidePdfExtras();
   installIssueEditor();
+  installManagerAdmin();
+  warmUploads();
   installAppShortcut();
   prepareImagePreviews();
 }
@@ -195,9 +197,34 @@ const shared = (() => {
     progress.total = 0; progress.done = 0; progress.failed = [];
     setTimeout(() => { if (!progress.total && progressBox) progressBox.hidden = true; }, failed ? 8000 : 3500);
   }
+  // 이미지 하단(아래 30%)의 인쇄된 날짜를 읽습니다. "2026.11.27~2027.11.26"처럼 기간이면 시작일, 아니면 가장 이른 날짜.
+  let ocrWorker = null;
+  async function readPostDate(file) {
+    try {
+      if (!window.Tesseract) await new Promise((resolve, reject) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js'; s.onload = resolve; s.onerror = reject; document.head.append(s); });
+      ocrWorker ||= Tesseract.createWorker(['kor', 'eng']);
+      const worker = await ocrWorker;
+      const bitmap = await createImageBitmap(file);
+      const height = Math.round(bitmap.height * 0.3), scale = Math.min(2.5, 2400 / bitmap.width);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(height * scale);
+      canvas.getContext('2d').drawImage(bitmap, 0, bitmap.height - height, bitmap.width, height, 0, 0, canvas.width, canvas.height);
+      const result = await Promise.race([worker.recognize(canvas), new Promise(resolve => setTimeout(() => resolve(null), 30000))]);
+      const text = String(result?.data?.text || '').replace(/\s+/g, ' ');
+      const pattern = /(20\d\d)\s*[.\-\/]\s*(\d{1,2})\s*[.\-\/]\s*(\d{1,2})/g, found = [];
+      let match;
+      while ((match = pattern.exec(text))) {
+        const y = +match[1], m = +match[2], d = +match[3];
+        if (y >= 2024 && y <= 2030 && m >= 1 && m <= 12 && d >= 1 && d <= 31) found.push({ date: y + '.' + String(m).padStart(2, '0') + '.' + String(d).padStart(2, '0'), end: pattern.lastIndex });
+      }
+      if (!found.length) return '';
+      const start = found.find(item => /^\s*[~∼〜-]/.test(text.slice(item.end, item.end + 3)));
+      return start ? start.date : found.map(item => item.date).sort()[0];
+    } catch { return ''; }
+  }
   window.addEventListener('beforeunload', event => { if (progress.total && progress.done + progress.failed.length < progress.total) { event.preventDefault(); event.returnValue = ''; } });
   const call = async body => { const r = await api({...body, t: savedToken()}); if (!r.ok) throw err_(r.err === 'forbidden' ? 'invalid_argument' : r.err || 'failed'); return r; };
-  const itemsSnap = () => ({metadata: {fromCache: false}, docs: (state?.items || []).map(it => ({id: it.id, data: () => ({...it, assetId: it.id})}))});
+  const itemsSnap = () => ({metadata: {fromCache: false}, docs: (state?.items || []).map(it => ({id: it.id, data: () => ({...it, assetId: it.id, createdAt: ''})}))});
   const editsSnap = () => ({metadata: {fromCache: false}, docs: Object.entries(state?.edits || {}).map(([k, v]) => ({id: k, data: () => v}))});
   const foldersSnap = () => ({exists: true, data: () => state?.folders || {order: [], extra: []}});
   function emit() { if (!state) return; for (const f of L.items) try { f(itemsSnap()); } catch {} for (const f of L.edits) try { f(editsSnap()); } catch {} for (const f of L.folders) try { f(foldersSnap()); } catch {} }
@@ -218,11 +245,17 @@ const shared = (() => {
         onSnapshot: name === 'items' ? listen(L.items, itemsSnap) : name === 'edits' ? listen(L.edits, editsSnap) : () => () => {},
         add: async meta => {
           if (name !== 'items') throw err_('invalid_argument');
-          const job = pendingParts.get(meta.assetId); if (!job) throw err_('expired');
+          const entry = pendingParts.get(meta.assetId); if (!entry) throw err_('expired');
           pendingParts.delete(meta.assetId);
+          const job = entry.job;
           // 등록은 뒤에서 이어서 처리하고 바로 다음 파일로 넘어갑니다(동시에 최대 3개).
           progress.total++; showProgress();
-          job.then(({uid, n}) => call({a: 'up_commit', uid, parts: n, meta: {title: meta.title, category: meta.category, sourceDate: meta.sourceDate, text: meta.text, issue: meta.issue}}))
+          job.then(async ({uid, n}) => {
+            // 날짜를 직접 적지 않은 이미지는 하단에 인쇄된 게시기간에서 게시일을 읽습니다(없으면 빈칸).
+            let sourceDate = String(meta.sourceDate || '').trim();
+            if (!sourceDate && /^image\//.test(entry.file.type || '')) sourceDate = await readPostDate(entry.file);
+            return call({a: 'up_commit', uid, parts: n, meta: {title: meta.title, category: meta.category, sourceDate, text: meta.text, issue: meta.issue}});
+          })
             .then(() => { progress.done++; }, () => { progress.failed.push(meta.name || meta.title || '파일'); })
             .finally(() => { release(); scheduleRefresh(); showProgress(); });
           return {id: meta.assetId};
@@ -262,7 +295,7 @@ const shared = (() => {
         } catch (error) { throw error; }
       })();
       job.catch(() => {});
-      pendingParts.set(tempId, job);
+      pendingParts.set(tempId, {job, file});
       return {id: tempId, contentType: type};
     },
     async delete() {},
@@ -282,7 +315,8 @@ const shared = (() => {
     await refresh();
     return value;
   }
-  return {db, assets, refresh, addFolder};
+  const uploadTimes = () => new Map((state?.items || []).map(item => [item.id, item.createdAt || '']));
+  return {db, assets, refresh, addFolder, uploadTimes};
 })();
 
 
@@ -457,21 +491,149 @@ function installDriveUpload() {
   });};
 }
 
-// 이슈 및 신담보: 관리자는 ＋로 자료를 추가하고 ×로 뺄 수 있습니다(설정은 서버에 저장되어 모두에게 같게 보임).
+// 속도 개선: 로그인 후 잠시 뒤, 최근에 올린 이미지를 미리 받아 둡니다(한 번 받으면 이 기기에 암호화된 채로 보관).
+function warmUploads() {
+  let started = false;
+  shared.db.collection('items').onSnapshot(snap => {
+    if (started) return;
+    const ids = snap.docs.map(doc => doc.data()).filter(item => /^image\//.test(item.contentType || '')).map(item => item.assetId).filter(Boolean).slice(0, 40);
+    if (!ids.length) return;
+    started = true;
+    setTimeout(async () => {
+      const queue = ids.slice();
+      const worker = async () => { while (queue.length) { const id = queue.shift(); try { await fetch('/_blob/' + id); } catch {} } };
+      await Promise.all([worker(), worker()]);
+    }, 4000);
+  });
+}
+
+// 매니저 관리(관리자): 등록된 매니저코드 확인, 추가(입사), 비밀번호 초기화, 삭제(퇴사). 첫 비밀번호는 매니저코드입니다.
+function installManagerAdmin() {
+  if (document.getElementById('gaMgrDialog')) return;
+  const style = document.createElement('style');
+  style.textContent = '#gaMgrBtn{display:none}body.ga-admin #gaMgrBtn{display:inline-flex}'
+    + '#gaMgrDialog{width:min(96vw,760px);max-height:92vh;border:0;border-radius:14px;padding:20px;box-sizing:border-box}#gaMgrDialog h2{margin:0 0 6px;font-size:21px}#gaMgrDialog h3{margin:16px 0 8px;font-size:16px}'
+    + '#gaMgrDialog .gm-note{color:#746871;font-size:14px;margin:0 0 10px}#gaMgrDialog input,#gaMgrDialog textarea{box-sizing:border-box;font:inherit;padding:9px 12px;border:1px solid #8d8389;border-radius:10px}'
+    + '#gaMgrDialog .gm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}#gaMgrDialog .gm-list{max-height:40vh;overflow:auto;border:1px solid #efe1e6;border-radius:10px;margin-top:8px}'
+    + '#gaMgrDialog table{width:100%;border-collapse:collapse;font-size:14px}#gaMgrDialog th,#gaMgrDialog td{padding:8px 10px;border-bottom:1px solid #f3ebee;text-align:start}#gaMgrDialog th{position:sticky;top:0;background:#faf5f7}'
+    + '#gaMgrDialog .gm-tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;background:#eef3ff;color:#1652d9}#gaMgrDialog .gm-tag.wait{background:#fff5bd;color:#6b4e00}#gaMgrDialog .gm-tag.admin{background:#fde3ea;color:#941333}'
+    + '#gaMgrDialog .gm-status{min-height:1.4em;color:#1652d9;font-weight:700;margin:8px 0}#gaMgrDialog textarea{width:100%;min-height:90px}';
+  document.head.append(style);
+  const dialog = document.createElement('dialog');
+  dialog.id = 'gaMgrDialog';
+  dialog.innerHTML = '<h2>매니저 관리</h2><p class="gm-note">입사한 매니저를 추가하면 <b>첫 비밀번호는 매니저코드</b>예요. 첫 로그인 때 새 비밀번호를 정해요.</p>'
+    + '<h3>매니저 추가 (입사)</h3><div class="gm-row"><input data-gm-name placeholder="이름" maxlength="30" style="flex:1;min-width:120px"><input data-gm-id placeholder="매니저코드" maxlength="30" style="flex:1;min-width:140px"><button type="button" class="action primary" data-gm-add>추가</button></div>'
+    + '<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">여러 명 한 번에 추가 (엑셀 붙여넣기·파일)</summary><p class="gm-note" style="margin-top:8px">한 줄에 한 명씩 <b>이름, 매니저코드</b>를 적거나 엑셀에서 두 칸을 복사해 붙여 넣으세요. 엑셀(.xlsx)·CSV 파일도 올릴 수 있어요.</p><textarea data-gm-bulk placeholder="홍길동, 325000001&#10;김영희	325000002"></textarea><div class="gm-row" style="margin-top:8px"><input type="file" data-gm-file accept=".xlsx,.xls,.csv,.txt"><button type="button" class="action primary" data-gm-bulk-add>목록 추가</button></div></details>'
+    + '<p class="gm-status" role="status" data-gm-status></p>'
+    + '<h3>등록된 매니저 <span data-gm-count style="color:#746871;font-weight:400"></span></h3><input type="search" data-gm-search placeholder="이름이나 코드로 찾기" style="width:100%">'
+    + '<div class="gm-list"><table><thead><tr><th>이름</th><th>매니저코드</th><th>상태</th><th></th></tr></thead><tbody data-gm-body></tbody></table></div>'
+    + '<div class="actions" style="margin-top:14px"><button type="button" class="action" data-gm-close>닫기</button></div>';
+  document.body.append(dialog);
+  const q = selector => dialog.querySelector(selector);
+  const status = q('[data-gm-status]');
+  let users = [];
+  const call = async body => { const r = await api({ ...body, t: savedToken() }); if (!r.ok) throw Object.assign(new Error(r.err || 'failed'), { code: r.err }); return r; };
+  const reason = code => ({ forbidden: '관리자만 할 수 있어요.', expired: '로그인 시간이 지났어요. 다시 로그인해 주세요.', notfound: '등록되지 않은 코드예요.', admin: '관리자 계정과 본인은 여기서 바꿀 수 없어요.' }[code] || '처리하지 못했어요. 잠시 후 다시 해 주세요.');
+  function draw() {
+    const words = q('[data-gm-search]').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = users.filter(user => words.every(word => (user.name + ' ' + user.id).toLowerCase().includes(word)));
+    q('[data-gm-count]').textContent = '(' + users.length + '명)';
+    q('[data-gm-body]').replaceChildren(...list.map(user => {
+      const row = document.createElement('tr');
+      row.innerHTML = '<td></td><td></td><td></td><td style="white-space:nowrap"></td>';
+      row.children[0].textContent = user.name;
+      row.children[1].textContent = user.id;
+      const tag = document.createElement('span');
+      tag.className = 'gm-tag' + (user.admin ? ' admin' : user.active ? '' : ' wait');
+      tag.textContent = user.admin ? '관리자' : user.active ? '사용 중' : '첫 로그인 전';
+      row.children[2].append(tag);
+      if (!user.admin) {
+        const reset = document.createElement('button'); reset.type = 'button'; reset.className = 'action'; reset.textContent = '비밀번호 초기화'; reset.style.marginInlineEnd = '6px';
+        reset.onclick = async () => {
+          if (!confirm(user.name + '(' + user.id + ')님의 비밀번호를 초기화할까요?\n다음 로그인 때 매니저코드로 들어가 새 비밀번호를 정해요.')) return;
+          try { await call({ a: 'user_reset', id: user.id }); status.textContent = user.name + '님 비밀번호를 초기화했어요.'; await load(); } catch (error) { status.textContent = reason(error.code); }
+        };
+        const del = document.createElement('button'); del.type = 'button'; del.className = 'action'; del.textContent = '삭제'; del.style.cssText = 'border-color:#8a1230;color:#8a1230';
+        del.onclick = async () => {
+          if (!confirm(user.name + '(' + user.id + ')님을 삭제할까요? (퇴사 처리)\n삭제하면 이 코드로 더 이상 로그인할 수 없어요.')) return;
+          try { await call({ a: 'user_del', id: user.id }); status.textContent = user.name + '님을 삭제했어요.'; await load(); } catch (error) { status.textContent = reason(error.code); }
+        };
+        row.children[3].append(reset, del);
+      }
+      return row;
+    }));
+  }
+  async function load() {
+    try { users = (await call({ a: 'user_list' })).users || []; draw(); } catch (error) { status.textContent = reason(error.code); }
+  }
+  function parseLines(text) {
+    const out = [];
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const cells = line.split(/[\t,;]|\s{2,}/).map(cell => cell.trim()).filter(Boolean);
+      const parts = cells.length >= 2 ? cells : line.trim().split(/\s+/);
+      const id = parts.find(part => /^[0-9A-Za-z_-]{3,30}$/.test(part) && /\d/.test(part));
+      const name = parts.filter(part => part !== id).join(' ').trim();
+      if (id && name && !/코드|이름|성명/.test(name)) out.push({ id, name });
+    }
+    return out;
+  }
+  async function addUsers(list) {
+    if (!list.length) { status.textContent = '추가할 이름과 매니저코드를 확인해 주세요.'; return; }
+    status.textContent = list.length + '명 추가하는 중…';
+    try {
+      const r = await call({ a: 'user_add', users: list });
+      const exists = (r.skipped || []).filter(item => item.why === 'exists').map(item => item.id);
+      const bad = (r.skipped || []).filter(item => item.why === 'bad').map(item => item.id || '(빈 코드)');
+      status.textContent = (r.added || []).length + '명 추가했어요.' + (exists.length ? ' 이미 있는 코드: ' + exists.join(', ') + '.' : '') + (bad.length ? ' 형식이 맞지 않음: ' + bad.join(', ') + '.' : '');
+      await load();
+      return true;
+    } catch (error) { status.textContent = reason(error.code); }
+  }
+  q('[data-gm-add]').onclick = async () => {
+    const name = q('[data-gm-name]').value.trim(), id = q('[data-gm-id]').value.trim();
+    if (!name || !id) { status.textContent = '이름과 매니저코드를 모두 적어 주세요.'; return; }
+    if (await addUsers([{ id, name }])) { q('[data-gm-name]').value = ''; q('[data-gm-id]').value = ''; }
+  };
+  q('[data-gm-bulk-add]').onclick = async () => { if (await addUsers(parseLines(q('[data-gm-bulk]').value))) q('[data-gm-bulk]').value = ''; };
+  q('[data-gm-file]').onchange = async event => {
+    const file = event.target.files[0]; if (!file) return;
+    try {
+      let text = '';
+      if (/\.xlsx?$/i.test(file.name)) {
+        if (!window.XLSX) await new Promise((resolve, reject) => { const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'; s.onload = resolve; s.onerror = reject; document.head.append(s); });
+        const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        text = XLSX.utils.sheet_to_csv(book.Sheets[book.SheetNames[0]], { FS: '\t' });
+      } else text = await file.text();
+      const list = parseLines(text);
+      q('[data-gm-bulk]').value = list.map(item => item.name + '\t' + item.id).join('\n');
+      status.textContent = list.length + '명을 읽었어요. 확인 후 [목록 추가]를 눌러 주세요.';
+    } catch { status.textContent = '파일을 읽지 못했어요. 엑셀에서 복사해 붙여 넣어 주세요.'; }
+    event.target.value = '';
+  };
+  q('[data-gm-search]').oninput = draw;
+  q('[data-gm-close]').onclick = () => dialog.close();
+  const button = document.createElement('button');
+  button.type = 'button'; button.id = 'gaMgrBtn'; button.className = 'action'; button.textContent = '매니저 관리';
+  button.onclick = () => { status.textContent = ''; dialog.showModal(); load(); };
+  const anchor = document.getElementById('gaPw') || document.getElementById('gaLogout');
+  if (anchor) anchor.after(button); else document.querySelector('header')?.append(button);
+}
+
+// 이슈 및 신담보: 관리자는 ＋로 기존 자료를 찾아 추가하고, ×로 뺄 수 있습니다(서버에 저장되어 모두에게 같게 보임).
 function installIssueEditor() {
   const box = document.getElementById('issueActions');
   const section = document.getElementById('monthlyIssues');
   if (!box || !section) return;
   const SETTINGS_KEY = 'b99999';
-  let uploaded = [], hiddenTitles = [], settingsMeta = null;
+  let hiddenTitles = [];
+  const allItems = () => { try { return (0, eval)('typeof data !== "undefined" ? data : []') || []; } catch { return []; } };
+  const pathOf = item => (window.__gaFolderPath ? window.__gaFolderPath(item.category).join(' › ') : '');
   const style = document.createElement('style');
-  style.textContent = '#issueActions .ga-issue-x{display:none;margin-inline-start:8px;width:20px;height:20px;line-height:18px;border-radius:50%;background:#fff;color:#ad1234;border:1px solid #ad1234;font-size:14px;font-weight:800;text-align:center;cursor:pointer;vertical-align:middle}body.ga-admin #issueActions .ga-issue-x{display:inline-block}#issueActions .ga-issue-add{display:none;min-width:44px;font-size:20px;font-weight:800;line-height:1}body.ga-admin #issueActions .ga-issue-add{display:inline-flex;align-items:center;justify-content:center}.ga-issue-menu{position:absolute;z-index:50;background:#fff;border:1px solid #e3cfd6;border-radius:10px;box-shadow:0 6px 18px #0002;padding:6px;display:grid;gap:4px;min-width:200px}.ga-issue-menu button{text-align:start;padding:9px 12px;border:0;border-radius:8px;background:#fff;font:inherit;cursor:pointer}.ga-issue-menu button:hover{background:#fbf0f3}';
+  style.textContent = '#issueActions .ga-issue-x{display:none;margin-inline-start:8px;width:20px;height:20px;line-height:18px;border-radius:50%;background:#fff;color:#ad1234;border:1px solid #ad1234;font-size:14px;font-weight:800;text-align:center;cursor:pointer;vertical-align:middle}body.ga-admin #issueActions .ga-issue-x{display:inline-block}#issueActions .ga-issue-add{display:none;min-width:44px;font-size:20px;font-weight:800;line-height:1}body.ga-admin #issueActions .ga-issue-add{display:inline-flex;align-items:center;justify-content:center}'
+    + '#gaIssuePicker{width:min(94vw,620px);max-height:90vh;border:0;border-radius:14px;padding:20px}#gaIssuePicker h2{margin:0 0 12px;font-size:20px}#gaIssuePicker input[type=search]{width:100%;box-sizing:border-box;min-height:46px;padding:8px 14px;border:1px solid #8d8389;border-radius:10px;font:inherit}#gaIssuePicker .gip-list{margin:12px 0;max-height:52vh;overflow:auto;border:1px solid #efe1e6;border-radius:10px}#gaIssuePicker label{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-bottom:1px solid #f3ebee;cursor:pointer}#gaIssuePicker label:hover{background:#fbf0f3}#gaIssuePicker label input{width:20px;height:20px;margin-top:2px;flex:none}#gaIssuePicker .gip-title{font-weight:700}#gaIssuePicker .gip-path{display:block;color:#746871;font-size:13px}#gaIssuePicker .gip-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}#gaIssuePicker .gip-note{color:#746871;font-size:14px}';
   document.head.append(style);
   const titleOf = button => (button.dataset.gaTitle ??= button.textContent.trim());
-  function openItem(data) {
-    const item = { key: 'u:' + data.assetId, uploaded: true, name: String(data.name || data.title || '자료'), title: String(data.title || data.name || '자료'), category: String(data.category || ''), sourceDate: String(data.sourceDate || ''), text: String(data.text || ''), assetId: String(data.assetId || ''), pdf: String(data.contentType || data.type || '') === 'application/pdf', url: '/_blob/' + data.assetId, hidden: false, issue: true };
-    if (item.pdf && window.__openPdf) window.__openPdf(item); else if (window.show) window.show(item);
-  }
+  function openItem(item) { if (item.pdf && window.__openPdf) window.__openPdf(item); else if (window.show) window.show(item); }
   function removeX(onRemove) {
     const x = document.createElement('span');
     x.className = 'ga-issue-x'; x.textContent = '×'; x.title = '이슈에서 빼기'; x.setAttribute('role', 'button'); x.setAttribute('aria-label', '이슈에서 빼기');
@@ -483,75 +645,145 @@ function installIssueEditor() {
     render();
     try { await shared.db.collection('edits').doc(SETTINGS_KEY).set({ title: '이슈 설정', category: '', sourceDate: '', text: JSON.stringify({ hiddenIssues: list }), issue: false, hidden: true }); } catch {}
   }
-  async function unflag(data) {
-    uploaded = uploaded.filter(item => item.assetId !== data.assetId);
-    render();
-    try { await shared.db.collection('items').doc(data.assetId).update({ title: data.title, category: data.category, sourceDate: data.sourceDate || '', text: data.text || '', issue: false }); } catch {}
+  async function setIssue(item, value) {
+    item.issue = value;
+    const meta = { title: item.title, category: item.category, sourceDate: item.sourceDate || '', text: item.text || '', issue: value };
+    if (item.uploaded) await shared.db.collection('items').doc(item.assetId).update(meta);
+    else if (/^b\d{1,5}$/.test(item.key)) await shared.db.collection('edits').doc(item.key).set({ ...meta, hidden: !!item.hidden });
   }
-  function openUploadForIssue() {
-    const open = document.getElementById('openUpload');
-    if (!open) return;
-    open.click();
-    setTimeout(() => {
-      const check = document.getElementById('uploadIssue');
-      if (check) { check.checked = true; check.dispatchEvent(new Event('change', { bubbles: true })); }
-      const upper = document.querySelector('[data-ga-upper]');
-      const december = upper && [...upper.options].find(option => /12월.*영업.*이슈/.test(option.textContent));
-      if (december) { upper.value = december.value; upper.dispatchEvent(new Event('change')); }
-    }, 80);
+  async function unflag(item) { render(); try { await setIssue(item, false); } catch { item.issue = true; } render(); }
+  // 자료 찾기 창
+  let picker = null;
+  function openPicker() {
+    if (!picker) {
+      picker = document.createElement('dialog');
+      picker.id = 'gaIssuePicker';
+      picker.innerHTML = '<h2>이슈 및 신담보에 추가할 자료 찾기</h2><input type="search" placeholder="자료 이름이나 폴더로 찾기 (예: 순통치, 간병인)" autocomplete="off"><div class="gip-list"></div><div class="gip-actions"><button type="button" class="action primary" data-gip-add>선택한 자료 추가</button><button type="button" class="action" data-gip-close>닫기</button><span class="gip-note" data-gip-note></span></div><div data-gip-hidden style="margin-top:12px"></div>';
+      document.body.append(picker);
+      const search = picker.querySelector('input[type=search]');
+      search.addEventListener('input', () => fillPicker(search.value));
+      picker.querySelector('[data-gip-close]').onclick = () => picker.close();
+      picker.querySelector('[data-gip-add]').onclick = async () => {
+        const keys = [...picker.querySelectorAll('.gip-list input:checked')].map(input => input.value);
+        const note = picker.querySelector('[data-gip-note]');
+        if (!keys.length) { note.textContent = '추가할 자료를 골라 주세요.'; return; }
+        note.textContent = '추가하는 중…';
+        const chosen = allItems().filter(item => keys.includes(item.key));
+        let failed = 0;
+        for (const item of chosen) { try { await setIssue(item, true); } catch { item.issue = false; failed++; } }
+        render();
+        if (failed) note.textContent = failed + '개는 추가하지 못했어요. 다시 해 주세요.';
+        else picker.close();
+      };
+    }
+    const search = picker.querySelector('input[type=search]');
+    search.value = '';
+    picker.querySelector('[data-gip-note]').textContent = '';
+    fillPicker('');
+    const hiddenBox = picker.querySelector('[data-gip-hidden]');
+    hiddenBox.replaceChildren(...(hiddenTitles.length ? [Object.assign(document.createElement('strong'), { textContent: '숨긴 기본 버튼 다시 보이기' })] : []), ...hiddenTitles.map(title => {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'action'; button.style.margin = '6px 6px 0 0'; button.textContent = '↺ ' + title;
+      button.onclick = () => { saveHidden(hiddenTitles.filter(t => t !== title)); button.remove(); };
+      return button;
+    }));
+    picker.showModal();
+    search.focus();
   }
-  function showMenu(anchor) {
-    document.querySelector('.ga-issue-menu')?.remove();
-    if (!hiddenTitles.length) { openUploadForIssue(); return; }
-    const menu = document.createElement('div');
-    menu.className = 'ga-issue-menu';
-    const add = (text, action) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.onclick = () => { menu.remove(); action(); }; menu.append(b); };
-    add('＋ 새 파일 올려서 이슈에 추가', openUploadForIssue);
-    for (const title of hiddenTitles) add('↺ 다시 보이기: ' + title, () => saveHidden(hiddenTitles.filter(t => t !== title)));
-    const rect = anchor.getBoundingClientRect();
-    menu.style.left = (rect.left + window.scrollX) + 'px';
-    menu.style.top = (rect.bottom + window.scrollY + 6) + 'px';
-    document.body.append(menu);
-    setTimeout(() => document.addEventListener('click', function close(event) { if (!menu.contains(event.target)) { menu.remove(); document.removeEventListener('click', close); } }), 0);
+  function fillPicker(query) {
+    const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const list = picker.querySelector('.gip-list');
+    const items = allItems().filter(item => !item.issue && !item.hidden && item.title).map(item => ({ item, path: pathOf(item) }))
+      .filter(({ item, path }) => words.every(word => (item.title + ' ' + path + ' ' + (item.name || '')).toLowerCase().includes(word)));
+    const shown = items.slice(0, 200);
+    list.replaceChildren(...shown.map(({ item, path }) => {
+      const row = document.createElement('label');
+      row.innerHTML = '<input type="checkbox"><span><span class="gip-title"></span><span class="gip-path"></span></span>';
+      row.querySelector('input').value = item.key;
+      row.querySelector('.gip-title').textContent = (item.pdf ? '[PDF] ' : '') + item.title;
+      row.querySelector('.gip-path').textContent = path ? '📁 ' + path : '';
+      return row;
+    }));
+    if (!shown.length) list.textContent = '찾는 자료가 없어요.';
+    picker.querySelector('[data-gip-note]').textContent = items.length > shown.length ? '앞의 200개만 보여요. 검색어로 좁혀 주세요.' : '';
   }
-  const watcher = new MutationObserver(render);
+  const watcher = new MutationObserver(() => render());
   function render() {
     watcher.disconnect();
     try {
       box.querySelectorAll('[data-ga-issue-own]').forEach(element => element.remove());
+      const flagged = allItems().filter(item => item.issue && !item.hidden);
       const base = [...box.children];
+      const baseTitles = new Set();
       for (const button of base) {
         const title = titleOf(button);
+        baseTitles.add(title);
         button.style.display = hiddenTitles.includes(title) ? 'none' : '';
-        if (!button.querySelector('.ga-issue-x')) button.append(removeX(() => saveHidden([...new Set([...hiddenTitles, title])])));
+        const match = flagged.find(item => item.title === title);
+        button.querySelector('.ga-issue-x')?.remove();
+        button.append(removeX(match ? () => unflag(match) : () => saveHidden([...new Set([...hiddenTitles, title])])));
       }
-      const sichaek = base.find(button => button.classList.contains('sichaek-btn'));
-      const own = uploaded.map(data => {
+      // 제목: 이번 달로 표시
+      const heading = document.getElementById('issueHeading');
+      const month = new Date().getMonth() + 1;
+      if (heading && heading.textContent !== month + '월 ★이슈★ 및 신담보') heading.textContent = month + '월 ★이슈★ 및 신담보';
+      const times = shared.uploadTimes ? shared.uploadTimes() : new Map();
+      const newest = list => list.slice().sort((a, b) => String(times.get(b.assetId) || '').localeCompare(String(times.get(a.assetId) || '')) || String(b.sourceDate || '').localeCompare(String(a.sourceDate || '')));
+      // 소식지: 월별소식지 폴더에 가장 최근에 올린 PDF를 'N월 소식지 보기'로
+      const newsletter = newest(allItems().filter(item => item.uploaded && item.pdf && !item.hidden && /월별\s*소식지/.test(String(item.category))))[0] || null;
+      const newsletterMonth = item => {
+        const text = String(item.title) + ' ' + String(item.name || '') + ' ' + String(item.category);
+        const m = String(item.category).match(/\d{2}(0[1-9]|1[0-2])\s*소식지/) || text.match(/소식지\s*\d{2}\.(\d{1,2})(?!\d)/) || text.match(/(\d{1,2})\s*월\s*소식지/) || text.match(/(?:^|[^\d])\d{2}(0[1-9]|1[0-2])\s*소식지/);
+        const t = times.get(item.assetId);
+        return m ? +m[1] : t ? new Date(t).getMonth() + 1 : month;
+      };
+      if (newsletter) for (const button of base) if (/소식지\s*보기$/.test(titleOf(button))) button.style.display = 'none';
+      // 시책안내: 시책안내 폴더에 가장 최근에 올린 자료(없으면 가장 최근 게시일)를 맨 오른쪽 파란 버튼으로 고정
+      const sichaekItems = allItems().filter(item => item.category === 'sichaek' && !item.hidden);
+      const latestSichaek = newest(sichaekItems.filter(item => item.uploaded))[0] || sichaekItems.slice().sort((a, b) => String(b.sourceDate || '').localeCompare(String(a.sourceDate || '')))[0] || null;
+      for (const button of base) if (button.classList.contains('sichaek-btn')) button.style.display = 'none';
+      const extra = [];
+      if (newsletter && !hiddenTitles.includes(newsletter.title)) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'action'; button.dataset.gaIssueOwn = '';
+        button.textContent = newsletterMonth(newsletter) + '월 소식지 보기';
+        button.addEventListener('click', () => openItem(newsletter));
+        button.append(removeX(() => saveHidden([...new Set([...hiddenTitles, newsletter.title])])));
+        extra.push(button);
+      }
+      let sichaek = null;
+      if (latestSichaek && !hiddenTitles.includes(latestSichaek.title)) {
+        sichaek = document.createElement('button');
+        sichaek.type = 'button'; sichaek.className = 'action primary sichaek-btn'; sichaek.dataset.gaIssueOwn = '';
+        sichaek.textContent = latestSichaek.title;
+        sichaek.addEventListener('click', () => openItem(latestSichaek));
+        sichaek.append(removeX(() => saveHidden([...new Set([...hiddenTitles, latestSichaek.title])])));
+      }
+      const own = flagged.filter(item => !baseTitles.has(item.title) && item.category !== 'sichaek' && item !== newsletter).map(item => {
         const button = document.createElement('button');
         button.type = 'button'; button.className = 'action primary'; button.dataset.gaIssueOwn = '';
-        button.textContent = data.title || data.name || '자료';
-        button.addEventListener('click', () => openItem(data));
-        button.append(removeX(() => unflag(data)));
+        button.textContent = item.title;
+        button.addEventListener('click', () => openItem(item));
+        button.append(removeX(() => unflag(item)));
         return button;
       });
       const plus = document.createElement('button');
-      plus.type = 'button'; plus.className = 'action ga-issue-add'; plus.dataset.gaIssueOwn = ''; plus.textContent = '＋'; plus.title = '이슈 및 신담보에 자료 추가';
-      plus.addEventListener('click', event => { event.stopPropagation(); showMenu(plus); });
-      if (sichaek) sichaek.before(...own, plus); else box.append(...own, plus);
-      section.hidden = !(own.length || base.some(button => button.style.display !== 'none') || isAdmin);
+      plus.type = 'button'; plus.className = 'action ga-issue-add'; plus.dataset.gaIssueOwn = ''; plus.textContent = '＋'; plus.title = '이슈 및 신담보에 기존 자료 추가';
+      plus.addEventListener('click', event => { event.stopPropagation(); openPicker(); });
+      box.append(...extra, ...own, plus);
+      if (sichaek) box.append(sichaek);
+      section.hidden = !(own.length || extra.length || sichaek || base.some(button => button.style.display !== 'none') || isAdmin);
     } finally {
       watcher.observe(box, { childList: true });
     }
   }
-  shared.db.collection('items').onSnapshot(snap => {
-    uploaded = snap.docs.map(doc => doc.data()).filter(data => data.issue).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-    render();
-  });
+  const headingNode = document.getElementById('issueHeading');
+  if (headingNode) new MutationObserver(() => { const month = new Date().getMonth() + 1; if (headingNode.textContent !== month + '월 ★이슈★ 및 신담보') headingNode.textContent = month + '월 ★이슈★ 및 신담보'; }).observe(headingNode, { childList: true, characterData: true, subtree: true });
+  const later = () => setTimeout(render, 60);
+  shared.db.collection('items').onSnapshot(later);
   shared.db.collection('edits').onSnapshot(snap => {
     const doc = snap.docs.find(item => item.id === SETTINGS_KEY);
-    settingsMeta = doc ? doc.data() : null;
-    try { hiddenTitles = (JSON.parse(settingsMeta?.text || '{}').hiddenIssues || []).filter(Boolean); } catch { hiddenTitles = []; }
-    render();
+    try { hiddenTitles = (JSON.parse((doc && doc.data().text) || '{}').hiddenIssues || []).filter(Boolean); } catch { hiddenTitles = []; }
+    later();
   });
   render();
 }
@@ -749,7 +981,11 @@ function groupCoverageFolders() {
   // 이 묶음 안의 폴더는 모두 같은 단계(하위 폴더)로 보여 줍니다.
   const FLAT_GROUPS = ['간병인'];
   const flatStyle = document.createElement('style');
-  flatStyle.textContent = ['#subFolders { display: none !important; }','#folderPanel > button, #folderPanel > details[data-coverage] > summary { padding-inline-start: 12px !important; font-weight: 800 !important; color: #26242c !important; font-size: 16px !important; }','#folderPanel > button.active, #folderPanel > button[aria-pressed=true] { color: #941333 !important; }','#folderPanel .coverage-subfolders > button, #folderPanel > button.sub { padding-inline-start: 40px !important; font-weight: 600 !important; font-size: 15px !important; color: #3d3940 !important; }','#folderPanel .coverage-subfolders > button.sub, #folderPanel > button.sub2 { padding-inline-start: 66px !important; font-size: 14px !important; }','#folderPanel > button.sub3 { padding-inline-start: 92px !important; font-size: 14px !important; }','#folderPanel details.ga-flat .coverage-subfolders > button { padding-inline-start: 40px !important; font-size: 15px !important; }','#folderPanel details.ga-flat .coverage-subfolders > button[data-folder-arrow]::before { content: none !important; }','#folderPanel .coverage-subfolders > button .folder-ico, #folderPanel > button.sub .folder-ico, #folderPanel > button.sub2 .folder-ico, #folderPanel > button.sub3 .folder-ico { transform: scale(.82); }','#folderPanel .coverage-subfolders > button.active, #folderPanel > button.sub.active { color: #941333 !important; }'].join(' ');
+  flatStyle.textContent = ['#subFolders { display: none !important; }','#folderPanel > button, #folderPanel > details[data-coverage] > summary { padding-inline-start: 12px !important; font-weight: 800 !important; color: #26242c !important; font-size: 16px !important; }','#folderPanel > button.active, #folderPanel > button[aria-pressed=true] { color: #941333 !important; }','#folderPanel .coverage-subfolders > button, #folderPanel > button.sub { padding-inline-start: 40px !important; color: #3d3940 !important; }','#folderPanel .coverage-subfolders > button.sub, #folderPanel > button.sub2 { padding-inline-start: 66px !important; }','#folderPanel > button.sub3 { padding-inline-start: 92px !important; }','#folderPanel details.ga-flat .coverage-subfolders > button { padding-inline-start: 40px !important; }','#folderPanel details.ga-flat .coverage-subfolders > button[data-folder-arrow]::before { content: none !important; }','#folderPanel .coverage-subfolders > button .folder-ico, #folderPanel > button.sub .folder-ico, #folderPanel > button.sub2 .folder-ico, #folderPanel > button.sub3 .folder-ico { width: 19px !important; height: 14px !important; flex: 0 0 19px !important; transform: none !important; }','#folderPanel .coverage-subfolders > button, #folderPanel > button.sub, #folderPanel > button.sub2, #folderPanel > button.sub3 { gap: 10px !important; }','#folderPanel .coverage-subfolders > button.active, #folderPanel > button.sub.active { color: #941333 !important; }',
+    "@font-face{font-family:'GA Paperlogy 7';src:url('https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-7Bold.woff2') format('woff2');font-weight:700;font-display:swap}",
+    "#folderPanel .coverage-subfolders > button, #folderPanel > button.sub, #folderPanel > button.sub2, #folderPanel > button.sub3 { font-family: 'GA Paperlogy 7', 'GA Paperlogy', system-ui, 'Malgun Gothic', sans-serif !important; font-weight: 700 !important; font-size: 13.5px !important; line-height: 1.3 !important; height: auto !important; min-height: 38px !important; padding-block: 6px !important; padding-inline-end: 58px !important; align-items: center !important; }",
+    "#folderPanel .coverage-subfolders > button .folder-name, #folderPanel > button.sub .folder-name, #folderPanel > button.sub2 .folder-name, #folderPanel > button.sub3 .folder-name { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; word-break: keep-all !important; overflow-wrap: anywhere !important; }",
+    "#folderPanel .coverage-subfolders > button [data-file-count], #folderPanel .coverage-subfolders > button .folder-count, #folderPanel > button.sub .folder-count, #folderPanel > button.sub [data-file-count] { font-size: 13px !important; inset-inline-end: 22px !important; width: 34px !important; }"].join(' ');
   document.head.append(flatStyle);
   function flattenGroups() {
     for (const name of FLAT_GROUPS) {
@@ -1171,6 +1407,7 @@ function groupCoverageFolders() {
     new MutationObserver(() => { if (dialog.open) refresh(); }).observe(parent, { childList: true });
     if (dialog.open) { refresh(); relabel(); }
   })();
+  window.__gaFolderPath = folderPath;
   // 이미지 미리보기 위쪽에 파일 위치(상위 › 하위 폴더)를 표시합니다.
   (function showPreviewLocation() {
     const original = window.show;

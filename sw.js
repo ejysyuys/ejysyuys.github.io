@@ -1,7 +1,7 @@
 // 중부GA 업무공유 – decrypts the encrypted files in the browser after login.
 // Holds the key in memory only (never in storage); asks the open page again if restarted.
 const VIRTUAL = /^(img|docs|pdf-preview|_blob)\//;
-let key = null, manifest = null, waiting = null, token = '', apiUrl = '';
+let key = null, manifest = null, waiting = null, token = '', apiUrl = '', packTag = '';
 const REMOTE = /^_blob\/u[0-9a-f]{32}$/;
 const plain = new Map(); let plainBytes = 0; const LIMIT = 80e6;
 const inflight = new Map();
@@ -16,6 +16,8 @@ async function unlock(raw) {
   const b = new Uint8Array(await r.arrayBuffer());
   const m = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: b.slice(0, 12)}, k, b.slice(12))));
   key = k; manifest = m;
+  // 자료 묶음이 바뀌면(m.bin 변경) 저장해 둔 묶음 조각을 새로 받도록 구분값을 둡니다.
+  packTag = [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].slice(0, 8).map(x => x.toString(16).padStart(2, '0')).join('');
 }
 function forget() { key = null; manifest = null; token = ''; apiUrl = ''; plain.clear(); plainBytes = 0; inflight.clear(); }
 
@@ -44,20 +46,40 @@ async function needKey() {
 async function remoteBytes(id) {          // uploaded by an admin: encrypted parts kept on the private Drive
   if (!token || !apiUrl) throw Error('no session');
   const get = async n => { const r = await fetch(apiUrl, {method: 'POST', body: JSON.stringify({a: 'blob', t: token, id, n})}); const j = await r.json(); if (!j.ok) throw Error(j.err || 'blob'); return j; };
-  const first = await get(0), all = [first];
-  for (let n = 1; n < first.parts; n++) all.push(await get(n));
+  const first = await get(0);
+  const rest = await Promise.all(Array.from({length: Math.max(0, (first.parts || 1) - 1)}, (_, i) => get(i + 1)));
+  const all = [first, ...rest];
   const bins = all.map(j => Uint8Array.from(atob(j.data), c => c.charCodeAt(0)));
   const buf = new Uint8Array(bins.reduce((a, b) => a + b.length, 0)); let o = 0; for (const b of bins) { buf.set(b, o); o += b.length; }
   return {buf, type: first.type};
 }
 const remoteType = new Map();
+// 속도 개선: 서버·GitHub에서 받은 '암호화된' 바이트를 브라우저 저장소(Cache Storage)에 보관합니다.
+// 평문은 저장하지 않으며, 열 때마다 메모리에서만 복호화합니다.
+const ENC_CACHE = 'ga-enc-v1';
+const encKey = name => new Request(new URL('__enc__/' + encodeURIComponent(name), self.registration.scope).href);
+async function encGet(name) {
+  try { const hit = await (await caches.open(ENC_CACHE)).match(encKey(name)); if (hit) return {buf: new Uint8Array(await hit.arrayBuffer()), type: hit.headers.get('x-type') || ''}; } catch {}
+  return null;
+}
+async function encPut(name, buf, type) {
+  try { await (await caches.open(ENC_CACHE)).put(encKey(name), new Response(buf, {headers: {'x-type': type || ''}})); } catch {}
+}
+async function encDrop(name) { try { await (await caches.open(ENC_CACHE)).delete(encKey(name)); } catch {} }
+async function decryptBytes(buf) { return crypto.subtle.decrypt({name: 'AES-GCM', iv: buf.slice(0, 12)}, key, buf.slice(12)); }
 async function getPlain(path) {
   if (plain.has(path)) { const v = plain.get(path); plain.delete(path); plain.set(path, v); return v; }
   if (inflight.has(path)) return inflight.get(path);
   if (!manifest[path]) {
     const p = (async () => {
-      const {buf, type} = await remoteBytes(path.slice(6)); remoteType.set(path, type || 'application/octet-stream');
-      const out = await crypto.subtle.decrypt({name: 'AES-GCM', iv: buf.slice(0, 12)}, key, buf.slice(12));
+      const name = 'remote/' + path.slice(6);
+      let out = null, hit = await encGet(name);
+      if (hit) { try { out = await decryptBytes(hit.buf); remoteType.set(path, hit.type || 'application/octet-stream'); } catch { out = null; await encDrop(name); } }
+      if (!out) {
+        const {buf, type} = await remoteBytes(path.slice(6)); remoteType.set(path, type || 'application/octet-stream');
+        out = await decryptBytes(buf);
+        encPut(name, buf, type);
+      }
       plain.set(path, out); plainBytes += out.byteLength;
       for (const [k, v] of plain) { if (plainBytes <= LIMIT) break; plain.delete(k); plainBytes -= v.byteLength; }
       return out;
@@ -68,15 +90,21 @@ async function getPlain(path) {
   const [pack, off, len] = manifest[path];
   const p = (async () => {
     const url = 'p/' + pack + '.bin';
-    let r = await fetch(url, {headers: {Range: 'bytes=' + off + '-' + (off + len - 1)}});
-    let buf;
-    const cr = r.headers.get('content-range') || '';
-    if (r.status === 206 && cr.startsWith('bytes ' + off + '-')) buf = await r.arrayBuffer();
-    else if (r.ok) buf = (await r.arrayBuffer()).slice(off, off + len);
-    else throw Error(url + ' ' + r.status);
-    if (buf.byteLength !== len) throw Error('length');
-    const b = new Uint8Array(buf);
-    const out = await crypto.subtle.decrypt({name: 'AES-GCM', iv: b.slice(0, 12)}, key, b.slice(12));
+    const name = 'pack/' + packTag + '/' + pack + '/' + off + '/' + len;
+    let out = null, hit = await encGet(name);
+    if (hit && hit.buf.byteLength === len) { try { out = await decryptBytes(hit.buf); } catch { out = null; await encDrop(name); } }
+    if (!out) {
+      let r = await fetch(url, {headers: {Range: 'bytes=' + off + '-' + (off + len - 1)}});
+      let buf;
+      const cr = r.headers.get('content-range') || '';
+      if (r.status === 206 && cr.startsWith('bytes ' + off + '-')) buf = await r.arrayBuffer();
+      else if (r.ok) buf = (await r.arrayBuffer()).slice(off, off + len);
+      else throw Error(url + ' ' + r.status);
+      if (buf.byteLength !== len) throw Error('length');
+      const b = new Uint8Array(buf);
+      out = await decryptBytes(b);
+      encPut(name, b, '');
+    }
     plain.set(path, out); plainBytes += out.byteLength;
     for (const [k, v] of plain) { if (plainBytes <= LIMIT) break; plain.delete(k); plainBytes -= v.byteLength; }
     return out;
