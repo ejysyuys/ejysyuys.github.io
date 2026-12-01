@@ -138,6 +138,7 @@ function groupCoverageFolders() {
     [/주택화재/, '주택화재'],
     [/상품별\s*가이드/, '상품별가이드'],
     [/실손/, '실손'],
+    [/보\.?메\.?라/, '보.메.라'],
     [/월별\s*소식지/, '★ 월별 소식지'],
     [/상품\s*개정/, '★상품 개정.인수 안내'],
     [/월별\s*시책/, '★ 월별 시책안내'],
@@ -147,7 +148,7 @@ function groupCoverageFolders() {
   ];
   const folderOrder = [
     '전체 자료', /12월.*영업.*이슈/, ...groups.map(([name]) => name),
-    ...namedFolders.map(([pattern]) => pattern), /보\.?메\.?라/
+    ...namedFolders.map(([pattern]) => pattern)
   ];
   const originalLabels = new WeakMap();
   function folderLabel(button) {
