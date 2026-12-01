@@ -306,6 +306,37 @@ function groupCoverageFolders() {
     }
   }
   renderGroups();
+  const path = document.getElementById('folderPath');
+  if (!path) return;
+  const pathObserver = new MutationObserver(updateFolderPath);
+  function updateFolderPath() {
+    pathObserver.disconnect();
+    try {
+      path.querySelector('[data-coverage-path]')?.remove();
+      const crumbs = [...path.querySelectorAll('button')];
+      let parentAdded = false;
+      for (const crumb of crumbs) {
+        const original = crumb.textContent.trim();
+        const group = groups.find(([, pattern]) => pattern.test(original));
+        if (group && !parentAdded && !crumbs.some(button => button.textContent.trim() === group[0])) {
+          const parent = document.createElement('span');
+          parent.dataset.coveragePath = 'true';
+          parent.textContent = group[0] + ' > ';
+          crumb.before(parent);
+          parentAdded = true;
+        }
+        const mainFolder = namedFolders.find(([pattern]) => pattern.test(original));
+        const cleaned = (mainFolder && !group ? mainFolder[1] : original)
+          .replace(/^\d+(?:-\d+)?\.\s*/, '')
+          .replace(/^\[★\]\s*(?:New\s*)?/i, '')
+          .replace(/^▶\s*(?=보\.메\.라)/, '');
+        if (cleaned !== original) crumb.textContent = cleaned;
+      }
+    } finally {
+      pathObserver.observe(path, { childList: true, subtree: true });
+    }
+  }
+  updateFolderPath();
 }
 
 
