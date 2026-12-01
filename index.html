@@ -128,6 +128,7 @@ function groupCoverageFolders() {
   ];
   const style = document.createElement('style');
   style.textContent = '#folderPanel details[data-coverage] { margin: 2px 0; } #folderPanel details[data-coverage] > summary { cursor: pointer; padding: 9px 12px; border-radius: 8px; color: #1652d9; font-weight: 800; } #folderPanel details[data-coverage] > summary::marker { color: #ad1234; } #folderPanel details[data-coverage="운전자"] > summary { color: #26242c; } #folderPanel details[data-coverage] > summary:hover, #folderPanel details[data-coverage] > summary:focus-visible { background: #fce6ec; } #folderPanel .coverage-subfolders { padding-inline-start: 12px; }';
+  style.textContent += '#folderPanel .december-issues-folder { display:block; width:100%; text-align:start; padding:9px 12px; border:0; border-radius:8px; background:transparent; color:inherit; font:inherit; cursor:pointer; } #folderPanel .december-issues-folder:hover, #folderPanel .december-issues-folder[aria-pressed=true] { background:#fce6ec; }';
   document.head.append(style);
   const expanded = new Set();
   const folderOrder = [
@@ -155,10 +156,47 @@ function groupCoverageFolders() {
       }
     }
   }
+  const decemberLabel = '12월 영업이슈';
+  const decemberQuery = '12월';
+  let decemberActive = false;
+  panel.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || button.dataset.decemberIssues || !decemberActive) return;
+    decemberActive = false;
+    panel.querySelector('[data-december-issues]')?.setAttribute('aria-pressed', 'false');
+    const search = document.getElementById('q');
+    if (search?.value === decemberQuery) {
+      search.value = '';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }, true);
+  function addDecemberFolder(host) {
+    if (panel.querySelector('[data-december-issues]') || [...panel.querySelectorAll('button')].some(button => /12월.*영업.*이슈/.test(folderLabel(button)))) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.decemberIssues = 'true';
+    button.title = decemberLabel;
+    button.className = 'december-issues-folder';
+    button.textContent = '📁 ' + decemberLabel;
+    button.setAttribute('aria-pressed', String(decemberActive));
+    button.addEventListener('click', () => {
+      const search = document.getElementById('q');
+      if (!search) return;
+      if (!decemberActive) [...panel.querySelectorAll('button')].find(isAllFolder)?.click();
+      decemberActive = true;
+      panel.querySelector('[data-december-issues]')?.setAttribute('aria-pressed', 'true');
+      search.value = decemberQuery;
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    host.append(button);
+  }
+  const isAllFolder = button => /^\s*전체\s*자료(?:\s|$)/.test(button.textContent);
   function orderFolders(host) {
+    addDecemberFolder(host);
     const rows = [...host.children];
     function rank(row) {
       const button = row.matches('button') ? row : row.querySelector('button');
+      if (button && isAllFolder(button)) return 0;
       const name = row.dataset.coverage || (button && folderLabel(button)) || '';
       const index = folderOrder.findIndex(item => typeof item === 'string' ? name === item || name.startsWith(item + ' ') : item.test(name));
       return index < 0 ? folderOrder.length : index;
