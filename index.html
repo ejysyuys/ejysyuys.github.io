@@ -217,19 +217,7 @@ function groupCoverageFolders() {
     }
   }
   const decemberLabel = '12월 영업이슈';
-  const decemberQuery = '12월';
-  let decemberActive = false;
-  panel.addEventListener('click', event => {
-    const button = event.target.closest('button');
-    if (!button || button.dataset.decemberIssues || !decemberActive) return;
-    decemberActive = false;
-    panel.querySelector('[data-december-issues]')?.setAttribute('aria-pressed', 'false');
-    const search = document.getElementById('q');
-    if (search?.value === decemberQuery) {
-      search.value = '';
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-  }, true);
+  const decemberDrive = 'https://drive.google.com/drive/folders/1C6KtIgbmlABTFsq-8oM08iCht4enS5Vg';
   function addDecemberFolder(host) {
     if (panel.querySelector('[data-december-issues]') || [...panel.querySelectorAll('button')].some(button => /12월.*영업.*이슈/.test(folderLabel(button)))) return;
     const button = document.createElement('button');
@@ -242,16 +230,8 @@ function groupCoverageFolders() {
     icon.setAttribute('aria-hidden', 'true');
     icon.textContent = '📁';
     button.append(icon, document.createTextNode(decemberLabel));
-    button.setAttribute('aria-pressed', String(decemberActive));
-    button.addEventListener('click', () => {
-      const search = document.getElementById('q');
-      if (!search) return;
-      if (!decemberActive) [...panel.querySelectorAll('button')].find(isAllFolder)?.click();
-      decemberActive = true;
-      panel.querySelector('[data-december-issues]')?.setAttribute('aria-pressed', 'true');
-      search.value = decemberQuery;
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    button.setAttribute('aria-label', decemberLabel + ' — Google Drive 새 탭에서 열기');
+    button.addEventListener('click', () => window.open(decemberDrive, '_blank', 'noopener,noreferrer'));
     host.append(button);
   }
   const isAllFolder = button => /전체\s*자료/.test(button.innerText || button.textContent);
