@@ -1,7 +1,8 @@
 // 중부GA 업무공유 – decrypts the encrypted files in the browser after login.
 // Holds the key in memory only (never in storage); asks the open page again if restarted.
 const VIRTUAL = /^(img|docs|pdf-preview|_blob)\//;
-let key = null, manifest = null, waiting = null;
+let key = null, manifest = null, waiting = null, token = '', apiUrl = '';
+const REMOTE = /^_blob\/u[0-9a-f]{32}$/;
 const plain = new Map(); let plainBytes = 0; const LIMIT = 80e6;
 const inflight = new Map();
 
@@ -16,12 +17,13 @@ async function unlock(raw) {
   const m = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name: 'AES-GCM', iv: b.slice(0, 12)}, k, b.slice(12))));
   key = k; manifest = m;
 }
-function forget() { key = null; manifest = null; plain.clear(); plainBytes = 0; inflight.clear(); }
+function forget() { key = null; manifest = null; token = ''; apiUrl = ''; plain.clear(); plainBytes = 0; inflight.clear(); }
 
 self.addEventListener('message', e => {
   const d = e.data || {}, port = e.ports && e.ports[0];
   if (d.type === 'key') {
-    const p = unlock(d.k).then(() => { port && port.postMessage({ok: true}); if (waiting) { waiting.resolve(); waiting = null; } })
+    if (d.t) token = String(d.t); if (d.api && /^https:\/\/script\.google\.com\//.test(d.api)) apiUrl = d.api;
+    const p = (key && manifest ? Promise.resolve() : unlock(d.k)).then(() => { port && port.postMessage({ok: true}); if (waiting) { waiting.resolve(); waiting = null; } })
       .catch(err => port && port.postMessage({ok: false, err: String(err)}));
     e.waitUntil(p);
   } else if (d.type === 'forget') { forget(); port && port.postMessage({ok: true}); }
@@ -39,9 +41,30 @@ async function needKey() {
   return !!manifest;
 }
 
+async function remoteBytes(id) {          // uploaded by an admin: encrypted parts kept on the private Drive
+  if (!token || !apiUrl) throw Error('no session');
+  const get = async n => { const r = await fetch(apiUrl, {method: 'POST', body: JSON.stringify({a: 'blob', t: token, id, n})}); const j = await r.json(); if (!j.ok) throw Error(j.err || 'blob'); return j; };
+  const first = await get(0), all = [first];
+  for (let n = 1; n < first.parts; n++) all.push(await get(n));
+  const bins = all.map(j => Uint8Array.from(atob(j.data), c => c.charCodeAt(0)));
+  const buf = new Uint8Array(bins.reduce((a, b) => a + b.length, 0)); let o = 0; for (const b of bins) { buf.set(b, o); o += b.length; }
+  return {buf, type: first.type};
+}
+const remoteType = new Map();
 async function getPlain(path) {
   if (plain.has(path)) { const v = plain.get(path); plain.delete(path); plain.set(path, v); return v; }
   if (inflight.has(path)) return inflight.get(path);
+  if (!manifest[path]) {
+    const p = (async () => {
+      const {buf, type} = await remoteBytes(path.slice(6)); remoteType.set(path, type || 'application/octet-stream');
+      const out = await crypto.subtle.decrypt({name: 'AES-GCM', iv: buf.slice(0, 12)}, key, buf.slice(12));
+      plain.set(path, out); plainBytes += out.byteLength;
+      for (const [k, v] of plain) { if (plainBytes <= LIMIT) break; plain.delete(k); plainBytes -= v.byteLength; }
+      return out;
+    })();
+    inflight.set(path, p);
+    try { return await p; } finally { inflight.delete(path); }
+  }
   const [pack, off, len] = manifest[path];
   const p = (async () => {
     const url = 'p/' + pack + '.bin';
@@ -71,12 +94,12 @@ self.addEventListener('fetch', e => {
   if (!VIRTUAL.test(path)) return;
   e.respondWith((async () => {
     if (!(await needKey())) return new Response('로그인이 필요해요.', {status: 401, headers: {'Content-Type': 'text/plain; charset=utf-8'}});
-    const ent = manifest[path];
+    const ent = manifest[path] || (REMOTE.test(path) ? [null, 0, 0, null] : null);
     if (!ent) return new Response('', {status: 404});
     let body;
     try { body = await getPlain(path); }
     catch { return new Response('', {status: 502}); }
-    const type = ent[3], size = body.byteLength;
+    const type = ent[3] || remoteType.get(path) || 'application/octet-stream', size = body.byteLength;
     const range = e.request.headers.get('range');
     const m = range && /bytes=(\d*)-(\d*)/.exec(range);
     if (m && (m[1] || m[2])) {

@@ -72,10 +72,10 @@ const $ = s => document.querySelector(s);
 const API = 'https://script.google.com/macros/s/AKfycbxrHoblNNsFjuLEw4XB5HgzhOptiJNqLDVM5aFZlLUMD7_j_oWuGSC5smTkOoSmTTIWxg/exec';
 async function api(body) { const r = await fetch(API, {method: 'POST', body: JSON.stringify(body)}); return r.json(); }
 const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', weak: '새 비밀번호는 8자 이상, 매니저코드·현재 비밀번호와 다르게 만들어 주세요.', expired: '로그인 시간이 지났어요. 처음부터 다시 로그인해 주세요.'};
-let RAW = null, booted = false, pending = null, userName = '';
+let RAW = null, booted = false, pending = null, userName = '', isAdmin = false;
 const show = id => { for (const f of ['login', 'change']) $('#' + f).hidden = f !== id; };
 for (const st of [sessionStorage, localStorage]) st.removeItem('cgk');
-function remember(t, name) { const keep = $('#keep')?.checked || localStorage.getItem('cgt'); const st = keep ? localStorage : sessionStorage; st.setItem('cgt', t); st.setItem('cgn', name || ''); }
+function remember(t, name) { const keep = $('#keep')?.checked || localStorage.getItem('cgt'); const st = keep ? localStorage : sessionStorage; st.setItem('cgt', t); st.setItem('cgn', name || ''); if (RAW && navigator.serviceWorker?.controller) sendKey().catch(() => {}); }
 function tokenId(t) { try { const p = t.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'); return JSON.parse(atob(p + '='.repeat((4 - p.length % 4) % 4))).i || ''; } catch { return ''; } }
 const savedToken = () => sessionStorage.getItem('cgt') || localStorage.getItem('cgt') || '';
 async function dec(key, bytes) { return new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes.slice(0, 12)}, key, bytes.slice(12))); }
@@ -89,7 +89,7 @@ function toSW(msg) {
     sw.postMessage(msg, [ch.port2]); setTimeout(() => rej(Error('timeout')), 15000);
   });
 }
-const sendKey = () => toSW({type: 'key', k: RAW.slice().buffer});
+const sendKey = () => toSW({type: 'key', k: RAW.slice().buffer, t: savedToken(), api: API});
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data?.type === 'need-key' && RAW) sendKey().catch(() => {}); });
 async function readySW() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) throw Error('nosw');
@@ -103,8 +103,8 @@ async function readySW() {
   }
 }
 
-async function boot(raw, name) {
-  if (booted) return; RAW = raw; userName = name || '';
+async function boot(raw, name, admin) {
+  if (booted) return; RAW = raw; userName = name || ''; isAdmin = !!admin; shared.refresh();
   show(''); $('#loading').hidden = false;
   try { await readySW(); await sendKey(); }
   catch (e) { $('#loading').textContent = e.message === 'nosw' ? '이 브라우저에서는 자료를 열 수 없어요. 크롬·엣지·사파리 최신 버전에서 열어 주세요.' : '자료를 여는 준비가 끝나지 않았어요. 새로고침해 주세요.'; return; }
@@ -117,8 +117,12 @@ async function boot(raw, name) {
       const url = URL.createObjectURL(blob), a = document.createElement('a');
       a.href = url; a.download = filename; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     }};
+    if (name === 'db') return shared.db;
+    if (name === 'assets') return shared.assets;
+    if (name === 'user') return {can: async perm => perm === 'data.write' ? isAdmin : false};
     throw Object.assign(Error('unavailable'), {code: 'unavailable'});
   }};
+  document.body.classList.toggle('ga-admin', isAdmin);
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const typography = doc.createElement('style');
   typography.textContent = "\n@font-face{font-family:GA Paperlogy;src:url(\"https://cdn.jsdelivr.net/gh/projectnoonnu/2408-3@1.0/Paperlogy-8ExtraBold.woff2\") format(\"woff2\");font-weight:100 900;font-display:swap;size-adjust:106%}\nbody,button,input,select,textarea{font-family:\"GA Paperlogy\",system-ui,\"Malgun Gothic\",sans-serif!important}\n";
@@ -140,12 +144,81 @@ async function boot(raw, name) {
     if (titleText) titleText.textContent = titleText.textContent.replace("중부GA 업무공유", "중부GA 자료모음");
     else if (dashboardTitle.textContent.trim() === "중부GA 업무공유") dashboardTitle.textContent = "중부GA 자료모음";
   }
+  document.body.classList.toggle('ga-admin', isAdmin);
   userBar();
   groupCoverageFolders();
-  installDriveUpload();
   installAppShortcut();
   prepareImagePreviews();
 }
+
+
+// ---- shared data (folders, uploads, edits) kept by the server; admin rights are checked there ----
+const err_ = (code) => Object.assign(Error(code), {code});
+const shared = (() => {
+  let state = null, loading = null;
+  const L = {items: new Set(), edits: new Set(), folders: new Set()};
+  const pendingParts = new Map();
+  const call = async body => { const r = await api({...body, t: savedToken()}); if (!r.ok) throw err_(r.err === 'forbidden' ? 'invalid_argument' : r.err || 'failed'); return r; };
+  const itemsSnap = () => ({metadata: {fromCache: false}, docs: (state?.items || []).map(it => ({id: it.id, data: () => ({...it, assetId: it.id})}))});
+  const editsSnap = () => ({metadata: {fromCache: false}, docs: Object.entries(state?.edits || {}).map(([k, v]) => ({id: k, data: () => v}))});
+  const foldersSnap = () => ({exists: true, data: () => state?.folders || {order: [], extra: []}});
+  function emit() { if (!state) return; for (const f of L.items) try { f(itemsSnap()); } catch {} for (const f of L.edits) try { f(editsSnap()); } catch {} for (const f of L.folders) try { f(foldersSnap()); } catch {} }
+  function refresh() {
+    loading = (async () => { try { const r = await api({a: 'state', t: savedToken()}); if (r.ok) { state = r.state; if (typeof r.admin === 'boolean') { isAdmin = r.admin; document.body?.classList.toggle('ga-admin', isAdmin); } emit(); } } catch {} })();
+    return loading;
+  }
+  const listen = (set, snap) => (cb) => { set.add(cb); if (state) queueMicrotask(() => cb(snap())); else if (!loading) refresh(); return () => set.delete(cb); };
+  const after = async p => { const r = await p; await refresh(); return r; };
+  const db = {
+    doc(path) {
+      if (path !== 'settings/folders') throw err_('invalid_argument');
+      return {onSnapshot: listen(L.folders, foldersSnap), set: obj => after(call({a: 'folders', order: obj.order || [], extra: obj.extra || []}))};
+    },
+    collection(name) {
+      const c = {
+        orderBy: () => c,
+        onSnapshot: name === 'items' ? listen(L.items, itemsSnap) : name === 'edits' ? listen(L.edits, editsSnap) : () => () => {},
+        add: async meta => {
+          if (name !== 'items') throw err_('invalid_argument');
+          const parts = pendingParts.get(meta.assetId); if (!parts) throw err_('expired');
+          const r = await call({a: 'up_commit', uid: meta.assetId, parts, meta: {title: meta.title, category: meta.category, sourceDate: meta.sourceDate, text: meta.text, issue: meta.issue}});
+          pendingParts.delete(meta.assetId); await refresh(); return {id: r.item.id};
+        },
+        doc: id => ({
+          update: m => after(call(name === 'items' ? {a: 'item_upd', id, meta: m} : {a: 'edit_set', key: id, meta: m})),
+          set: m => after(call(name === 'edits' ? {a: 'edit_set', key: id, meta: m} : {a: 'item_upd', id, meta: m})),
+          delete: () => after(call(name === 'items' ? {a: 'item_del', id} : {a: 'edit_del', key: id})),
+        }),
+      };
+      return c;
+    },
+  };
+  const TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
+  const assets = {
+    async upload(file, opts = {}) {
+      if (!isAdmin) throw err_('invalid_argument');
+      const type = opts.type || file.type;
+      if (!TYPES.includes(type)) throw err_('unsupported_type');
+      if (file.size > 20 * 1024 * 1024) throw err_('too_large');
+      const key = await crypto.subtle.importKey('raw', RAW, 'AES-GCM', false, ['encrypt']);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, await file.arrayBuffer()));
+      const enc = new Uint8Array(12 + ct.length); enc.set(iv); enc.set(ct, 12);
+      const r = await call({a: 'up_begin', name: file.name, size: enc.length, type});
+      const CH = 3 * 1024 * 1024; let n = 0;
+      for (let o = 0; o < enc.length; o += CH, n++) {
+        const part = enc.subarray(o, o + CH); let bin = '';
+        for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
+        await call({a: 'up_chunk', uid: r.uid, n, data: btoa(bin)});
+      }
+      pendingParts.set(r.uid, n);
+      return {id: r.uid, contentType: type};
+    },
+    async delete() {},
+  };
+  return {db, assets, refresh};
+})();
+
 
 // Group the existing folder controls without changing their filters or files.
 
@@ -173,8 +246,12 @@ function installDriveUpload() {
   button.type = 'button'; button.className = terms.className; button.textContent = '자료 업로드';
   terms.after(button);
   const dialog = document.createElement('dialog');
-  dialog.style.cssText = 'width:min(520px,92vw);border:1px solid #e3cfd6;border-radius:12px;padding:20px';
-  dialog.innerHTML = "<h2 style=\"margin:0 0 16px\">자료 업로드</h2><form style=\"display:grid;gap:14px\"><strong>파일 (이미지·PDF, 파일당 20MB까지, 여러 개 한 번에 가능)</strong><div data-drop style=\"border:2px dashed #caa1ad;border-radius:12px;background:#faf5f7;padding:20px;text-align:center\"><strong>여기로 파일을 끌어다 놓거나</strong><p><button type=\"button\" data-pick style=\"padding:10px 14px;background:#ad1234;color:white;border:0;border-radius:8px;font:inherit\">파일 여러 개 선택</button></p><input hidden name=\"files\" type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf\" multiple><small>Ctrl 또는 Shift를 눌러 여러 개를 고르거나 여러 번 나눠 추가할 수 있어요.</small><div data-files aria-live=\"polite\"></div></div><div style=\"display:grid;gap:10px;background:#faf5f7;border-radius:12px;padding:14px\"><label>① 상위 폴더 <select style=\"display:block;width:100%;padding:8px\" name=\"parent\"></select></label><label>② 하위 폴더 <select style=\"display:block;width:100%;padding:8px\" name=\"child\"></select></label><strong data-destination style=\"color:#1652d9\"></strong><label>새 폴더 이름 <input name=\"folder\" maxlength=\"100\"></label><div><button type=\"button\" data-add=\"parent\">상위 폴더 추가</button> <button type=\"button\" data-add=\"child\">하위 폴더 추가</button></div></div><label>제목 (비우면 파일 이름)<input style=\"display:block;width:100%\" name=\"title\" maxlength=\"160\"></label><label>날짜 표시 (선택)<input style=\"display:block;width:100%\" name=\"date\" type=\"date\"></label><label>검색어 (선택)<input style=\"display:block;width:100%\" name=\"keywords\" maxlength=\"200\"></label><fieldset style=\"border:1px solid #e3cfd6;border-radius:10px;padding:10px\"><legend>대시보드에 추가 (선택)</legend><label><input type=\"checkbox\" name=\"monthlyIssues\"> 매월 이슈</label> <label><input type=\"checkbox\" name=\"newCoverage\"> 신담보</label></fieldset><button type=\"button\" data-connect>저장할 Google Drive 폴더 연결</button><button type=\"submit\">선택 자료 업로드</button></form><p role=\"status\" aria-live=\"polite\"></p><button type=\"button\" data-close>닫기</button>";
+  dialog.className = 'ga-upload';
+  dialog.style.cssText = 'width:min(620px,94vw);max-height:92vh;border:1px solid #e3cfd6;border-radius:14px;padding:22px';
+  const uploadStyle = document.createElement('style');
+  uploadStyle.textContent = ".ga-upload h2{margin:0 0 18px;font-size:22px;font-weight:800}.ga-upload form{display:grid;gap:18px}.ga-upload .ga-title{font-weight:800;font-size:16px}.ga-upload [data-drop]{border:2px dashed #caa1ad;border-radius:12px;background:#faf5f7;padding:22px 18px;text-align:center}.ga-upload [data-drop].ga-over{background:#f3e3e9;border-color:#ad1234}.ga-upload [data-drop] p{margin:12px 0}.ga-upload [data-pick]{padding:11px 16px;background:#ad1234;color:#fff;border:0;border-radius:8px;font:inherit;font-size:17px;cursor:pointer}.ga-upload .ga-help{display:block;color:#5d5258;font-size:14px;line-height:1.6}.ga-upload [data-files]{display:grid;gap:6px;margin-top:10px;text-align:start}.ga-upload [data-files] div{display:flex;justify-content:space-between;gap:8px;align-items:center;background:#fff;border:1px solid #ead8de;border-radius:8px;padding:6px 10px;font-size:14px;word-break:break-all}.ga-upload .ga-folders{display:grid;gap:14px;background:#faf5f7;border:1px solid #efe1e6;border-radius:12px;padding:16px}.ga-upload label{display:grid;gap:8px;font-weight:800;font-size:16px}.ga-upload label.ga-check{display:inline-flex;gap:6px;font-weight:600}.ga-upload select,.ga-upload input:not([type=checkbox]):not([type=file]){width:100%;box-sizing:border-box;min-height:52px;padding:10px 18px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-size:17px;font-weight:400}.ga-upload input::placeholder{color:#9a9096}.ga-upload [data-destination]{color:#1652d9;font-size:15px}.ga-upload .ga-row{display:flex;gap:8px;flex-wrap:wrap}.ga-upload .ga-row button,.ga-upload [data-connect],.ga-upload [data-close]{padding:10px 14px;border:1px solid #caa1ad;border-radius:8px;background:#fff;font:inherit;cursor:pointer}.ga-upload button[type=submit]{padding:13px;background:#ad1234;color:#fff;border:0;border-radius:10px;font:inherit;font-size:17px;font-weight:800;cursor:pointer}.ga-upload fieldset{border:1px solid #e3cfd6;border-radius:10px;padding:10px 14px}.ga-upload legend{font-weight:800}.ga-upload [role=status]{color:#1652d9;font-weight:600}";
+  document.head.append(uploadStyle);
+  dialog.innerHTML = "<h2>자료 업로드</h2><form><div style=\"display:grid;gap:10px\"><span class=\"ga-title\">파일 (이미지·PDF, 파일당 20MB까지, 여러 개 한 번에 가능)</span><div data-drop><strong>여기로 파일을 끌어다 놓거나</strong><p><button type=\"button\" data-pick>파일 여러 개 선택</button></p><input hidden name=\"files\" type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif,application/pdf,.pdf\" multiple><small class=\"ga-help\">선택 창에서 Ctrl(맥은 ⌘) 또는 Shift를 누른 채 클릭하면 여러 개를 고를 수 있어요. 여러 번 나눠 추가해도 돼요.</small><div data-files aria-live=\"polite\"></div></div></div><div class=\"ga-folders\"><label>① 상위 폴더 <select name=\"parent\"></select></label><label>② 하위 폴더 <select name=\"child\"></select></label><strong data-destination></strong><label>새 폴더 이름 <input name=\"folder\" maxlength=\"100\" placeholder=\"추가할 폴더 이름\"></label><div class=\"ga-row\"><button type=\"button\" data-add=\"parent\">상위 폴더 추가</button><button type=\"button\" data-add=\"child\">하위 폴더 추가</button></div></div><label>제목 (비우면 파일 이름)<input name=\"title\" maxlength=\"160\"></label><label>날짜 표시 (선택)<input name=\"date\" maxlength=\"20\" inputmode=\"numeric\" placeholder=\"예: 2026.11.27\"></label><label>검색어 (선택)<input name=\"keywords\" maxlength=\"200\" placeholder=\"예: 순통치, 간병인\"></label><fieldset><legend>대시보드에 추가 (선택)</legend><label class=\"ga-check\"><input type=\"checkbox\" name=\"monthlyIssues\"> 매월 이슈</label> <label class=\"ga-check\"><input type=\"checkbox\" name=\"newCoverage\"> 신담보</label></fieldset><button type=\"button\" data-connect>저장할 Google Drive 폴더 연결</button><button type=\"submit\">선택 자료 업로드</button></form><p role=\"status\" aria-live=\"polite\"></p><button type=\"button\" data-close>닫기</button>";
   document.body.append(dialog);
   const form = dialog.querySelector('form');
   const status = dialog.querySelector('[role=status]');
@@ -210,9 +287,11 @@ function installDriveUpload() {
   }
   dialog.querySelector('[data-pick]').onclick=()=>files.click();
   files.onchange=()=>{addFiles(files.files);files.value='';};
-  drop.ondragover=event=>event.preventDefault();
-  drop.ondrop=event=>{event.preventDefault();addFiles(event.dataTransfer.files);};
+  drop.ondragover=event=>{event.preventDefault();drop.classList.add('ga-over');};
+  drop.ondragleave=()=>drop.classList.remove('ga-over');
+  drop.ondrop=event=>{event.preventDefault();drop.classList.remove('ga-over');addFiles(event.dataTransfer.files);};
   child.onchange=showDestination;
+  options(child,[]);
 
   const project = '201435234459';
   const mime = 'application/vnd.google-apps.folder';
@@ -299,7 +378,7 @@ function installDriveUpload() {
     const queue=[...selectedFiles];
     if(!queue.length)throw Error('이미지 또는 PDF를 선택해 주세요.');
     const title=form.elements.title.value.trim();
-    const publicationDate=form.elements.date.value;
+    const publicationDate=form.elements.date.value.trim().replace(/[-/\s]+/g,'.');
     const appProperties = {monthlyIssues:String(form.elements.monthlyIssues.checked),newCoverage:String(form.elements.newCoverage.checked)};
     const keywords=form.elements.keywords.value.trim();
     let done=0;
@@ -601,7 +680,7 @@ $('#login').onsubmit = async e => {
     const r = await api({a: 'login', id, pw});
     if (!r.ok) err.textContent = ERR[r.err] || '로그인하지 못했어요.';
     else if (r.must) { pending = {ct: r.ct, name: r.name}; $('#pw').value = ''; $('#changeNote').textContent = r.name + '님, 첫 로그인이에요. 새 비밀번호를 설정해야 자료를 볼 수 있어요.'; show('change'); }
-    else { remember(r.t, r.name); $('#pw').value = ''; await boot(b64(r.k), r.name); }
+    else { remember(r.t, r.name); $('#pw').value = ''; await boot(b64(r.k), r.name, r.admin); }
   } catch { err.textContent = '서버에 연결하지 못했어요. 잠시 후 다시 해 주세요.'; }
   btn.disabled = false; btn.textContent = '로그인';
 };
@@ -616,13 +695,13 @@ $('#change').onsubmit = async e => {
   try {
     const r = await api({a: 'change', ct: pending.ct, newpw: a});
     if (!r.ok) { err.textContent = ERR[r.err] || '저장하지 못했어요.'; if (r.err === 'expired') { pending = null; f.reset(); setTimeout(() => show('login'), 1500); } }
-    else { const nm = r.name || pending.name; remember(r.t, nm); f.reset(); pending = null; await boot(b64(r.k), nm); }
+    else { const nm = r.name || pending.name; remember(r.t, nm); f.reset(); pending = null; await boot(b64(r.k), nm, r.admin); }
   } catch { err.textContent = '서버에 연결하지 못했어요.'; }
   btn.disabled = false; btn.textContent = '비밀번호 저장';
 };
 for (const a of document.querySelectorAll('form .back')) a.onclick = e => { e.preventDefault(); pending = null; show('login'); };
 { const st = sessionStorage.getItem('cgt') ? sessionStorage : localStorage; const t = st.getItem('cgt');
   if (t) { show(''); $('#loading').hidden = false;
-    api({a: 'session', t}).then(r => { if (r.ok) return boot(b64(r.k), r.name || st.getItem('cgn')); st.removeItem('cgt'); st.removeItem('cgn'); $('#loading').hidden = true; show('login'); if (r.err === 'expired') $('#err').textContent = ERR.expired; })
+    api({a: 'session', t}).then(r => { if (r.ok) return boot(b64(r.k), r.name || st.getItem('cgn'), r.admin); st.removeItem('cgt'); st.removeItem('cgn'); $('#loading').hidden = true; show('login'); if (r.err === 'expired') $('#err').textContent = ERR.expired; })
       .catch(() => { $('#loading').hidden = true; show('login'); $('#err').textContent = '서버에 연결하지 못했어요. 잠시 후 다시 해 주세요.'; }); } }
 </script></body></html>
