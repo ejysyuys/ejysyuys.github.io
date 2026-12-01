@@ -19,7 +19,9 @@ body,button,input,select,textarea{font-family:"GA Paperlogy",system-ui,"Malgun G
 </style><meta property="og:type" content="website">
 <meta property="og:title" content="중부GA 자료모음집">
 <meta property="og:url" content="https://ejysyuys.github.io/">
-<meta property="og:image" content="https://ejysyuys.github.io/%EC%A4%91%EB%B6%80GA%20%EC%9D%B4%EB%AF%B8%EC%A7%80%281%29.png">
+<meta property="og:image" content="https://ejysyuys.github.io/ga-og-v2.png">
+<meta property="og:image:width" content="2048">
+<meta property="og:image:height" content="1075">
 <meta name="twitter:card" content="summary_large_image">
 </head><body>
 <header><img src="icon.png" alt=""><div><h1>중부GA 자료모음집</h1><p>사내 직원 전용</p></div></header>
@@ -609,11 +611,48 @@ function installPdfDelete() {
       btn.closest('article')?.remove();
     } finally { dlg.style.visibility = ''; }
   }
+  // 휴대폰: '이미지 복사' 대신 '카톡 공유' — 공유 창에서 카카오톡을 고르면 바로 보내져요.
+  const ua = navigator.userAgent || '';
+  const MOBILE = (/Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) && !!navigator.share;
+  const ready = new Map();
+  const prep = item => {
+    if (ready.has(item.url)) return ready.get(item.url);
+    const bo = g('blobOf'), mime = g('__mime');
+    const job = Promise.resolve(bo(item.file0 || item.url)).then(blob => new File([blob], item.name || (item.title + '.jpg'), { type: blob.type && blob.type !== 'application/octet-stream' ? blob.type : (mime ? mime(item.name || '') : 'image/jpeg') }));
+    job.catch(() => ready.delete(item.url));
+    ready.set(item.url, job);
+    job.then(file => { job.file = file; });
+    return job;
+  };
+  const note = text => { try { g('message')(text); } catch { alert(text); } };
+  async function shareNow(item) {
+    let job = prep(item);
+    if (!job.file) { try { await job; } catch { note('이미지를 불러오지 못했어요. 잠시 후 다시 눌러 주세요.'); return; } }
+    const file = job.file;
+    try { if (navigator.canShare && !navigator.canShare({ files: [file] })) throw Object.assign(new Error('x'), { name: 'NoFiles' }); await navigator.share({ files: [file] }); }
+    catch (e) {
+      if (e?.name === 'AbortError') return;
+      if (e?.name === 'NotAllowedError') { note('이미지가 준비됐어요. [카톡 공유]를 한 번 더 눌러 주세요.'); return; }
+      note('이 휴대폰 브라우저에서는 바로 공유가 안 돼요. 이미지를 길게 눌러 저장한 뒤 카카오톡에서 보내 주세요.');
+    }
+  }
+  const seen = new IntersectionObserver(entries => { for (const entry of entries) if (entry.isIntersecting) { seen.unobserve(entry.target); const it = entry.target.__gaShareItem; if (it) prep(it).catch(() => {}); } }, { rootMargin: '200px' });
+  function mobileShare(item, actions) {
+    const copyBtn = [...actions.children].find(el => el.tagName === 'BUTTON' && el.textContent.trim() === '이미지 복사');
+    if (!copyBtn) return;
+    copyBtn.textContent = '카톡 공유';
+    copyBtn.title = '공유 창에서 카카오톡을 고르면 바로 보내져요';
+    copyBtn.onclick = event => { event.preventDefault(); event.stopPropagation(); shareNow(item); };
+    copyBtn.__gaShareItem = item;
+    copyBtn.addEventListener('pointerdown', () => prep(item).catch(() => {}), { once: true });
+    seen.observe(copyBtn);
+  }
   const wrap = () => {
     const orig = window.__extendControls;
     if (orig && orig.__gaPdfDel) return;
     const fn = function (item, actions) {
       try { orig?.(item, actions); } catch {}
+      if (item && !item.pdf && !item.video && !item.ppt && MOBILE) mobileShare(item, actions);
       if (!item || !item.pdf || item.ppt) return;
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'action ga-pdf-del'; b.textContent = '삭제'; b.title = 'PDF 삭제 (관리자)';
