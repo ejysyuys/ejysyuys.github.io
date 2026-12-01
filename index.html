@@ -541,33 +541,41 @@ function groupCoverageFolders() {
       const index = folderOrder.findIndex(item => typeof item === 'string' ? name === item || name.startsWith(item + ' ') : item.test(name));
       return index < 0 ? folderOrder.length : index;
     }
-    const sorted = [...rows].sort((a, b) => rank(a) - rank(b));
+    // 하위 폴더 줄(.sub)은 바로 위 상위 폴더와 한 덩어리로 함께 옮깁니다.
+    const blocks = [];
+    for (const row of rows) {
+      if (isSubRow(row) && blocks.length) blocks[blocks.length - 1].push(row);
+      else blocks.push([row]);
+    }
+    const sorted = blocks.sort((a, b) => rank(a[0]) - rank(b[0])).flat();
     if (sorted.some((row, index) => row !== rows[index])) host.append(...sorted);
   }
   const classify = button => groups.find(([, pattern]) => pattern.test(folderLabel(button)));
+  const isSubRow = element => !!(element && element.matches && element.matches('.sub, .sub2, .sub3'));
   // 관리자: 왼쪽 폴더의 ＋ 를 누르면 그 폴더가 선택된 업로드 창이 바로 열립니다.
   const quickStyle = document.createElement('style');
   quickStyle.textContent = '#folderPanel [data-quick-upload]{display:none;position:absolute;inset-inline-end:4px;top:50%;transform:translateY(-50%);width:24px;height:24px;border-radius:50%;background:#ad1234;color:#fff;font-size:17px;font-weight:800;line-height:24px;text-align:center;z-index:3;cursor:pointer;box-shadow:0 1px 3px #0003}body.ga-admin #folderPanel button:hover>[data-quick-upload],body.ga-admin #folderPanel button:focus-visible>[data-quick-upload],body.ga-admin #folderPanel button[aria-pressed=true]>[data-quick-upload],body.ga-admin #folderPanel button.active>[data-quick-upload]{display:block}';
   document.head.append(quickStyle);
   const isActiveFolder = button => button.getAttribute('aria-pressed') === 'true' || button.classList.contains('active');
+  function folderValueOf(button) {
+    const label = folderLabel(button);
+    for (const node of folderNodes()) {
+      if (node.name === label) return node.value;
+      for (const kid of node.kids || []) if (kid.name === label || kid.value.split('/').pop() === label) return kid.value;
+    }
+    return null;
+  }
   function quickUpload(button) {
-    const december = !!button.dataset.decemberIssues;
-    if (!december && !isActiveFolder(button)) button.click();
-    setTimeout(() => {
-      const open = document.getElementById('openUpload');
-      if (!open) return;
-      open.click();
-      if (december) {
-        const big = document.getElementById('upBig');
-        const option = big && [...big.options].find(item => /12월.*영업.*이슈/.test(item.dataset.originalLabel || item.textContent));
-        if (option) { big.value = option.value; big.dispatchEvent(new Event('change')); }
-      }
-    }, 60);
+    const value = folderValueOf(button);
+    const open = document.getElementById('openUpload');
+    if (!open) return;
+    open.click();
+    setTimeout(() => { if (value && chooseUploadFolder) chooseUploadFolder(value); }, 30);
   }
   function addQuickUpload() {
     for (const button of panel.querySelectorAll('button')) {
-      if (button.querySelector(':scope > [data-quick-upload]') || isAllFolder(button)) continue;
-      folderLabel(button);
+      if (button.querySelector(':scope > [data-quick-upload]') || isAllFolder(button) || button.dataset.decemberIssues) continue;
+      if (!folderValueOf(button)) continue;
       const plus = document.createElement('span');
       plus.dataset.quickUpload = '';
       plus.textContent = '+';
@@ -597,10 +605,17 @@ function groupCoverageFolders() {
         while (row.parentElement !== host) row = row.parentElement;
         if (!rows.has(row)) rows.set(row, classify(button)[0]);
       }
+      const withSubs = row => {
+        const list = [row];
+        let next = row.nextElementSibling;
+        while (next && isSubRow(next) && !rows.has(next)) { list.push(next); next = next.nextElementSibling; }
+        return list;
+      };
+      const memberLists = new Map(groups.map(([name]) => [name, [...rows].filter(([, group]) => group === name).flatMap(([row]) => withSubs(row))]));
       const anchor = document.createComment("coverage folders");
       rows.keys().next().value.before(anchor);
       for (const [name] of groups) {
-        const members = [...rows].filter(([, group]) => group === name).map(([row]) => row);
+        const members = memberLists.get(name);
         if (!members.length) continue;
         let section = [...host.children].find(child => child.dataset.coverage === name);
         if (!section) {
@@ -634,83 +649,121 @@ function groupCoverageFolders() {
       observer.observe(panel, { childList: true, subtree: true });
     }
   }
-  renderGroups();
-  // 업로드 창의 '상위 폴더' 목록을 왼쪽 폴더 화면과 같은 순서·묶음으로 맞춥니다(값은 그대로 두고 순서와 이름만 바꿈).
-  (function orderUploadParents() {
-    const select = document.getElementById('upBig');
-    if (!select) return;
-    const NEW_VALUE = '__new__';
-    const display = name => name
-      .replace(/^\d+(?:-\d+)?\.\s*/, '')
-      .replace(/^\[★\]\s*(?:New\s*)?/i, '')
-      .replace(/^▶\s*(?=보\.메\.라)/, '');
-    const watcher = new MutationObserver(arrange);
-    function arrange() {
-      watcher.disconnect();
-      try {
-        const options = [...select.options];
-        if (!options.length) return;
-        const current = select.value, wasFirst = select.selectedIndex === 0;
-        const items = [], tail = [];
-        for (const option of options) {
-          if (option.value === NEW_VALUE) { tail.push(option); continue; }
-          if (!('originalLabel' in option.dataset)) option.dataset.originalLabel = option.textContent;
-          const name = option.dataset.originalLabel.replace(/^■\s*/, '').trim();
-          let rank = 1000, group = null, label = display(name);
-          const groupIndex = groups.findIndex(([, pattern]) => pattern.test(name));
-          const namedIndex = namedFolders.findIndex(([pattern]) => pattern.test(name));
-          if (/12월.*영업.*이슈/.test(name)) rank = 1;
-          else if (groupIndex >= 0) { rank = 2 + groupIndex; group = groups[groupIndex][0]; }
-          else if (namedIndex >= 0) { rank = 2 + groups.length + namedIndex; label = namedFolders[namedIndex][1]; }
-          if (option.textContent !== label) option.textContent = label;
-          items.push({ option, rank, group, index: items.length });
-        }
-        items.sort((a, b) => a.rank - b.rank || a.index - b.index);
-        const nodes = [];
-        let box = null;
-        for (const item of items) {
-          if (!item.group) { box = null; nodes.push(item.option); continue; }
-          if (!box || box.label !== item.group) { box = document.createElement('optgroup'); box.label = item.group; nodes.push(box); }
-          box.append(item.option);
-        }
-        select.replaceChildren(...nodes, ...tail);
-        select.value = current;
-        if (wasFirst && !document.getElementById('category')?.value && select.selectedIndex !== 0) { select.selectedIndex = 0; select.dispatchEvent(new Event('change')); }
-      } finally {
-        watcher.takeRecords();
-        watcher.observe(select, { childList: true });
-      }
+  // 폴더 이름 정리와 경로(상위 › 하위) 계산: 왼쪽 폴더 화면과 같은 규칙을 씁니다.
+  const cleanName = text => String(text || '')
+    .replace(/^[\s └]+/, '')
+    .replace(/^\d+(?:-\d+)?\.\s*/, '')
+    .replace(/^\[★\]\s*(?:New\s*)?/i, '')
+    .replace(/^▶\s*(?=보\.메\.라)/, '')
+    .trim();
+  const folderNodes = () => window.__folderNodes || [];
+  function topLabel(name) {
+    const named = namedFolders.find(([pattern]) => pattern.test(name));
+    return named && !groups.some(([, pattern]) => pattern.test(name)) ? named[1] : cleanName(name);
+  }
+  function folderPath(value) {
+    if (!value) return [];
+    const node = folderNodes().find(item => item.value === value || String(value).startsWith(item.value + '/'));
+    let top, rest = [];
+    if (node) {
+      top = node.name;
+      if (value !== node.value) rest = String(value).slice(node.value.length + 1).split('/');
+    } else if (String(value).startsWith('f:')) {
+      const parts = String(value).slice(2).split('/');
+      top = parts[0]; rest = parts.slice(1);
+    } else {
+      const option = document.querySelector('#category option[value="' + CSS.escape(value) + '"]');
+      top = option ? option.textContent : value;
     }
-    arrange();
+    const group = groups.find(([, pattern]) => pattern.test(top));
+    return [...(group ? [group[0]] : []), topLabel(top), ...rest.map(cleanName)].filter(Boolean);
+  }
+  // 업로드 창: '자료 분류' 한 줄 목록 대신 ① 상위 폴더 / ② 하위 폴더 두 칸으로 고르게 합니다(저장 값은 기존 '자료 분류'에 그대로 넣음).
+  let chooseUploadFolder = null;
+  (function twoLevelUploadFolders() {
+    const dialog = document.getElementById('uploadDialog');
+    const category = document.getElementById('uploadCategory');
+    if (!dialog || !category || dialog.querySelector('[data-ga-folders]')) return;
+    const exists = value => [...category.options].some(option => option.value === value);
+    function uppers() {
+      const entries = folderNodes().filter(node => exists(node.value) || (node.kids || []).some(kid => exists(kid.value))).map((node, index) => {
+        const groupIndex = groups.findIndex(([, pattern]) => pattern.test(node.name));
+        const namedIndex = namedFolders.findIndex(([pattern]) => pattern.test(node.name));
+        let rank = 1000 + index, key = node.value, label = topLabel(node.name);
+        if (/12월.*영업.*이슈/.test(node.name)) rank = 1;
+        else if (groupIndex >= 0) { rank = 2 + groupIndex; key = 'group:' + groups[groupIndex][0]; label = groups[groupIndex][0]; }
+        else if (namedIndex >= 0) rank = 2 + groups.length + namedIndex;
+        return { node, index, rank, key, label, group: groupIndex >= 0 };
+      });
+      entries.sort((a, b) => a.rank - b.rank || a.index - b.index);
+      const list = [];
+      for (const entry of entries) {
+        let upper = list.find(item => item.key === entry.key);
+        if (!upper) { upper = { key: entry.key, label: entry.label, group: entry.group, members: [] }; list.push(upper); }
+        upper.members.push(entry.node);
+      }
+      return list;
+    }
+    function lowers(upper) {
+      const out = [];
+      for (const member of upper.members) {
+        if (exists(member.value)) out.push([member.value, upper.group ? cleanName(member.name) : '(하위 폴더 없이 바로 넣기)']);
+        else if (upper.group) out.push(['', cleanName(member.name), true]);
+        for (const kid of member.kids || []) {
+          if (!exists(kid.value)) continue;
+          const parts = kid.value.slice(member.value.length + 1).split('/');
+          const depth = upper.group ? parts.length : parts.length - 1;
+          out.push([kid.value, '   '.repeat(depth) + '└ ' + cleanName(parts[parts.length - 1])]);
+        }
+      }
+      return out;
+    }
+    const box = document.createElement('div');
+    box.dataset.gaFolders = '';
+    box.style.cssText = 'display:grid;gap:10px;background:#faf5f7;border:1px solid #efe1e6;border-radius:12px;padding:14px;margin:8px 0 4px';
+    box.innerHTML = '<label style="display:grid;gap:6px;font-weight:800">① 상위 폴더<select data-ga-upper style="width:100%;min-height:46px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400"></select></label><label style="display:grid;gap:6px;font-weight:800">② 하위 폴더<select data-ga-lower style="width:100%;min-height:46px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400"></select></label><strong data-ga-where style="color:#1652d9"></strong>';
+    const upperSelect = box.querySelector('[data-ga-upper]');
+    const lowerSelect = box.querySelector('[data-ga-lower]');
+    const where = box.querySelector('[data-ga-where]');
+    const label = dialog.querySelector('label[for="uploadCategory"]');
+    category.after(box);
+    category.style.display = 'none';
+    if (label) label.style.display = 'none';
+    let list = [];
+    function apply() {
+      const value = lowerSelect.value;
+      if (value && category.value !== value) {
+        category.value = value;
+        category.dispatchEvent(new Event('input', { bubbles: true }));
+        category.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      where.textContent = value ? '넣을 위치: ' + folderPath(value).join(' › ') : '';
+    }
+    function fillLower(preferred) {
+      const upper = list.find(item => item.key === upperSelect.value);
+      lowerSelect.replaceChildren(...(upper ? lowers(upper) : []).map(([value, text, disabled]) => { const option = new Option(text, value); option.disabled = !!disabled; return option; }));
+      if (preferred && [...lowerSelect.options].some(option => option.value === preferred)) lowerSelect.value = preferred;
+      else { const first = [...lowerSelect.options].find(option => !option.disabled); if (first) lowerSelect.value = first.value; }
+      apply();
+    }
+    function choose(value) {
+      list = uppers();
+      upperSelect.replaceChildren(...list.map(item => new Option(item.label, item.key)));
+      const upper = list.find(item => value && lowers(item).some(([v]) => v === value)) || list[0];
+      if (!upper) return;
+      upperSelect.value = upper.key;
+      fillLower(value);
+    }
+    upperSelect.addEventListener('change', () => fillLower());
+    lowerSelect.addEventListener('change', apply);
+    new MutationObserver(() => { if (dialog.open) choose(category.value); }).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+    chooseUploadFolder = choose;
+    if (dialog.open) choose(category.value);
   })();
   // 이미지 미리보기 위쪽에 파일 위치(상위 › 하위 폴더)를 표시합니다.
   (function showPreviewLocation() {
     const original = window.show;
     if (typeof original !== 'function' || original.withLocation) return;
-    const categorySelect = document.getElementById('category');
-    const clean = text => String(text || '')
-      .replace(/^[\s └]+/, '')
-      .replace(/^\d+(?:-\d+)?\.\s*/, '')
-      .replace(/^\[★\]\s*(?:New\s*)?/i, '')
-      .replace(/^▶\s*(?=보\.메\.라)/, '')
-      .trim();
-    function locationOf(category) {
-      if (!category) return '';
-      let parts;
-      if (String(category).startsWith('f:')) parts = category.slice(2).split('/');
-      else {
-        const option = categorySelect && [...categorySelect.options].find(item => item.value === category);
-        parts = [option ? option.textContent : category];
-      }
-      const top = parts[0].replace(/^[\s └]+/, '').trim();
-      const group = groups.find(([, pattern]) => pattern.test(top));
-      const named = !group && namedFolders.find(([pattern]) => pattern.test(top));
-      const path = [];
-      if (group) path.push(group[0]);
-      path.push(named ? named[1] : clean(top));
-      for (const part of parts.slice(1)) path.push(clean(part));
-      return path.filter(Boolean).join(' › ');
-    }
     const withLocation = function (item, ...rest) {
       const result = original.call(this, item, ...rest);
       try {
@@ -723,7 +776,7 @@ function groupCoverageFolders() {
             line.style.cssText = 'margin:0 52px 10px 0;font-weight:800;font-size:16px;color:#1652d9;line-height:1.4;word-break:keep-all';
             dialog.prepend(line);
           }
-          const label = locationOf(item && item.category);
+          const label = folderPath(item && item.category).join(' › ');
           line.textContent = label ? '📁 ' + label : '';
           line.hidden = !label;
         }
@@ -733,6 +786,7 @@ function groupCoverageFolders() {
     withLocation.withLocation = true;
     window.show = withLocation;
   })();
+  renderGroups();
   const path = document.getElementById('folderPath');
   if (!path) return;
   const originalCrumbs = new WeakMap();
