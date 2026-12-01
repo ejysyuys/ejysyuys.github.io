@@ -123,10 +123,11 @@ function groupCoverageFolders() {
     ['2대질환(뇌·심장)', /^(?:3\. 2대|4\. 2대)/],
     ['순환계', /^(?:4-[1-5]\. |\[★\].*순통치)/],
     ['수술비', /^(?:5(?:-1)?\. |\[★\].*1-5종수술|1~[57]종 |수술 비교|질병수술비)/],
-    ['간병인', /^(?:\[★\]\s*)?간병인/]
+    ['간병인', /^(?:\[★\]\s*)?간병인/],
+    ['운전자', /^(?:8\.\s*운전자|\[★\].*변호사\s*현물지원)/]
   ];
   const style = document.createElement('style');
-  style.textContent = '#folderPanel details[data-coverage] { margin: 2px 0; } #folderPanel details[data-coverage] > summary { cursor: pointer; padding: 9px 12px; border-radius: 8px; color: #1652d9; font-weight: 800; } #folderPanel details[data-coverage] > summary::marker { color: #ad1234; } #folderPanel details[data-coverage] > summary:hover, #folderPanel details[data-coverage] > summary:focus-visible { background: #fce6ec; } #folderPanel .coverage-subfolders { padding-inline-start: 12px; }';
+  style.textContent = '#folderPanel details[data-coverage] { margin: 2px 0; } #folderPanel details[data-coverage] > summary { cursor: pointer; padding: 9px 12px; border-radius: 8px; color: #1652d9; font-weight: 800; } #folderPanel details[data-coverage] > summary::marker { color: #ad1234; } #folderPanel details[data-coverage="운전자"] > summary { color: #26242c; } #folderPanel details[data-coverage] > summary:hover, #folderPanel details[data-coverage] > summary:focus-visible { background: #fce6ec; } #folderPanel .coverage-subfolders { padding-inline-start: 12px; }';
   document.head.append(style);
   const expanded = new Set();
   const folderOrder = [
