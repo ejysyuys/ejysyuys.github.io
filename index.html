@@ -163,6 +163,7 @@ async function boot(raw, name, admin) {
   installManagerAdmin();
   warmUploads();
   installMultiSave();
+  installPdfDelete();
   installAppShortcut();
   prepareImagePreviews();
 }
@@ -578,6 +579,55 @@ function warmUploads() {
   });
 }
 
+// PDF 삭제(관리자): PDF 카드·미리보기에 [삭제] 버튼. 직접 올린 PDF는 서버에서 지우고, 원래 들어 있던 PDF는 모두에게 숨겨요.
+function installPdfDelete() {
+  const css = document.createElement('style');
+  css.textContent = '.ga-pdf-del{display:none;border-color:#8a1230!important;color:#8a1230!important}body.ga-admin .ga-pdf-del{display:inline-flex}';
+  document.head.append(css);
+  const g = name => { try { return (0, eval)(name); } catch { return undefined; } };
+  async function remove(item, btn) {
+    if (!document.body.classList.contains('ga-admin')) return;
+    if (!confirm('"' + item.title + '" PDF를 삭제할까요?\n모든 매니저 화면에서 사라지고 되돌릴 수 없어요.')) return;
+    const openEdit = g('openEdit'), dlg = document.getElementById('editDialog');
+    if (typeof openEdit !== 'function' || !dlg) { alert('삭제 기능을 불러오지 못했어요. 새로고침 후 다시 해 주세요.'); return; }
+    btn.disabled = true; btn.textContent = '삭제 중…';
+    dlg.style.visibility = 'hidden';
+    try {
+      openEdit(item);
+      if (item.uploaded) {
+        const del = document.getElementById('editDelete');
+        del.dataset.confirm = item.key;
+        del.click();
+      } else {
+        document.getElementById('editHidden').checked = true;
+        document.getElementById('editForm').requestSubmit();
+      }
+      for (let i = 0; i < 100 && dlg.open; i++) await new Promise(r => setTimeout(r, 100));
+      if (dlg.open) { const msg = document.getElementById('editStatus')?.textContent || '삭제하지 못했어요.'; dlg.close(); alert(msg); btn.disabled = false; btn.textContent = '삭제'; return; }
+      item.hidden = true;
+      btn.closest('dialog')?.close?.();
+      btn.closest('article')?.remove();
+    } finally { dlg.style.visibility = ''; }
+  }
+  const wrap = () => {
+    const orig = window.__extendControls;
+    if (orig && orig.__gaPdfDel) return;
+    const fn = function (item, actions) {
+      try { orig?.(item, actions); } catch {}
+      if (!item || !item.pdf || item.ppt) return;
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'action ga-pdf-del'; b.textContent = '삭제'; b.title = 'PDF 삭제 (관리자)';
+      b.onclick = event => { event.stopPropagation(); remove(item, b); };
+      actions.append(b);
+    };
+    fn.__gaPdfDel = true;
+    window.__extendControls = fn;
+    try { g('render')?.(); } catch {}
+  };
+  wrap();
+  let n = 0; const t = setInterval(() => { wrap(); if (++n > 20) clearInterval(t); }, 1000);
+}
+
 // 매니저 관리(관리자): 등록된 매니저 확인(직급·소속), 추가(입사), 정보 수정, 관리자 지정·해제, 비밀번호 초기화, 삭제(퇴사).
 // 첫 비밀번호는 매니저코드입니다(관리자는 보안상 임시 비밀번호로 첫 로그인).
 function installManagerAdmin() {
@@ -730,7 +780,7 @@ function installIssueEditor() {
   const allItems = () => { try { return (0, eval)('typeof data !== "undefined" ? data : []') || []; } catch { return []; } };
   const pathOf = item => (window.__gaFolderPath ? window.__gaFolderPath(item.category).join(' › ') : '');
   const style = document.createElement('style');
-  style.textContent = '#issueActions .ga-issue-x{display:none;margin-inline-start:8px;width:20px;height:20px;line-height:18px;border-radius:50%;background:#fff;color:#ad1234;border:1px solid #ad1234;font-size:14px;font-weight:800;text-align:center;cursor:pointer;vertical-align:middle}body.ga-admin #issueActions .ga-issue-x{display:inline-block}#issueActions .ga-issue-add{display:none;min-width:44px;font-size:20px;font-weight:800;line-height:1}body.ga-admin #issueActions .ga-issue-add{display:inline-flex;align-items:center;justify-content:center}'
+  style.textContent = '#issueActions .ga-issue-x{display:none;margin-inline-start:8px;width:20px;height:20px;line-height:18px;border-radius:50%;background:#fff;color:#ad1234;border:1px solid #ad1234;font-size:14px;font-weight:800;text-align:center;cursor:pointer;vertical-align:middle}body.ga-admin #issueActions .ga-issue-x{display:inline-block}#issueActions .ga-issue-add{display:none;min-width:44px;font-size:20px;font-weight:800;line-height:1}body.ga-admin #issueActions .ga-issue-add{display:inline-flex;align-items:center;justify-content:center}'+'#issueActions .ga-insu-btn{background:#ffd43b!important;border-color:#e0b400!important;color:#3a2c00!important;font-weight:800}#issueActions .ga-insu-btn:hover{background:#ffc107!important}'
     + '#gaIssuePicker{width:min(94vw,620px);max-height:90vh;border:0;border-radius:14px;padding:20px}#gaIssuePicker h2{margin:0 0 12px;font-size:20px}#gaIssuePicker input[type=search]{width:100%;box-sizing:border-box;min-height:46px;padding:8px 14px;border:1px solid #8d8389;border-radius:10px;font:inherit}#gaIssuePicker .gip-list{margin:12px 0;max-height:52vh;overflow:auto;border:1px solid #efe1e6;border-radius:10px}#gaIssuePicker label{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-bottom:1px solid #f3ebee;cursor:pointer}#gaIssuePicker label:hover{background:#fbf0f3}#gaIssuePicker label input{width:20px;height:20px;margin-top:2px;flex:none}#gaIssuePicker .gip-title{font-weight:700}#gaIssuePicker .gip-path{display:block;color:#746871;font-size:13px}#gaIssuePicker .gip-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}#gaIssuePicker .gip-note{color:#746871;font-size:14px}';
   document.head.append(style);
   const titleOf = button => (button.dataset.gaTitle ??= button.textContent.trim());
@@ -842,6 +892,18 @@ function installIssueEditor() {
       const sichaekItems = allItems().filter(item => item.category === 'sichaek' && !item.hidden);
       const latestSichaek = newest(sichaekItems.filter(item => item.uploaded))[0] || sichaekItems.slice().sort((a, b) => String(b.sourceDate || '').localeCompare(String(a.sourceDate || '')))[0] || null;
       for (const button of base) if (button.classList.contains('sichaek-btn')) button.style.display = 'none';
+      // 인수가이드: '인수가이드' 폴더(또는 제목에 인수가이드)에 가장 최근에 올린 자료를 공통시책 바로 왼쪽 노란 버튼으로
+      const isInsu = item => /인수\s*가이드/.test(String(item.category) + ' ' + String(item.title) + ' ' + String(item.name || ''));
+      const insuItems = allItems().filter(item => isInsu(item) && !item.hidden);
+      const latestInsu = newest(insuItems.filter(item => item.uploaded))[0] || insuItems.slice().sort((a, b) => String(b.sourceDate || '').localeCompare(String(a.sourceDate || '')))[0] || null;
+      let insu = null;
+      if (latestInsu && !hiddenTitles.includes(latestInsu.title)) {
+        insu = document.createElement('button');
+        insu.type = 'button'; insu.className = 'action ga-insu-btn'; insu.dataset.gaIssueOwn = '';
+        insu.textContent = latestInsu.title;
+        insu.addEventListener('click', () => openItem(latestInsu));
+        insu.append(removeX(() => saveHidden([...new Set([...hiddenTitles, latestInsu.title])])));
+      }
       const extra = [];
       if (newsletter && !hiddenTitles.includes(newsletter.title)) {
         const button = document.createElement('button');
@@ -859,7 +921,7 @@ function installIssueEditor() {
         sichaek.addEventListener('click', () => openItem(latestSichaek));
         sichaek.append(removeX(() => saveHidden([...new Set([...hiddenTitles, latestSichaek.title])])));
       }
-      const own = flagged.filter(item => !baseTitles.has(item.title) && item.category !== 'sichaek' && item !== newsletter).map(item => {
+      const own = flagged.filter(item => !baseTitles.has(item.title) && item.category !== 'sichaek' && item !== newsletter && item !== latestInsu).map(item => {
         const button = document.createElement('button');
         button.type = 'button'; button.className = 'action primary'; button.dataset.gaIssueOwn = '';
         button.textContent = item.title;
@@ -871,8 +933,9 @@ function installIssueEditor() {
       plus.type = 'button'; plus.className = 'action ga-issue-add'; plus.dataset.gaIssueOwn = ''; plus.textContent = '＋'; plus.title = '이슈 및 신담보에 기존 자료 추가';
       plus.addEventListener('click', event => { event.stopPropagation(); openPicker(); });
       box.append(...extra, ...own, plus);
+      if (insu) box.append(insu);
       if (sichaek) box.append(sichaek);
-      section.hidden = !(own.length || extra.length || sichaek || base.some(button => button.style.display !== 'none') || isAdmin);
+      section.hidden = !(own.length || extra.length || sichaek || insu || base.some(button => button.style.display !== 'none') || isAdmin);
     } finally {
       watcher.observe(box, { childList: true });
     }
