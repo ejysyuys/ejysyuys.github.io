@@ -113,9 +113,27 @@ async function boot(raw, name) {
   userBar();
   groupCoverageFolders();
   installDriveUpload();
+  prepareImagePreviews();
 }
 
 // Group the existing folder controls without changing their filters or files.
+
+function prepareImagePreviews() {
+  const prepared = new WeakMap();
+  function prepare(event) {
+    const control = event.target.closest('button[aria-label$="크게 보기"], button[title$="크게 보기"]');
+    const image = control?.querySelector('img');
+    if (!image) return;
+    const source = image.currentSrc || image.src;
+    if (!source || prepared.get(image) === source) return;
+    prepared.set(image, source);
+    if (image.loading === 'lazy') image.loading = 'eager';
+    image.decode().catch(() => prepared.delete(image));
+  }
+  document.body.addEventListener('pointerover', prepare, { passive: true });
+  document.body.addEventListener('pointerdown', prepare, { passive: true });
+  document.body.addEventListener('focusin', prepare);
+}
 
 function installDriveUpload() {
   const terms = [...document.querySelectorAll('#folderBox button')].find(b => b.textContent.trim() === '약관');
