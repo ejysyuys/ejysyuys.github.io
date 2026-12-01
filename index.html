@@ -126,7 +126,7 @@ function groupCoverageFolders() {
     ['간병인', /^(?:\[★\]\s*)?간병인/]
   ];
   const style = document.createElement('style');
-  style.textContent = '#folderPanel details[data-coverage] { margin: 2px 0; } #folderPanel details[data-coverage] > summary { cursor: pointer; padding: 9px 12px; border-radius: 8px; color: #ad1234; font-weight: 800; } #folderPanel details[data-coverage] > summary:hover, #folderPanel details[data-coverage] > summary:focus-visible { background: #fce6ec; } #folderPanel .coverage-subfolders { padding-inline-start: 12px; }';
+  style.textContent = '#folderPanel details[data-coverage] { margin: 2px 0; } #folderPanel details[data-coverage] > summary { cursor: pointer; padding: 9px 12px; border-radius: 8px; color: #1652d9; font-weight: 800; } #folderPanel details[data-coverage] > summary::marker { color: #ad1234; } #folderPanel details[data-coverage] > summary:hover, #folderPanel details[data-coverage] > summary:focus-visible { background: #fce6ec; } #folderPanel .coverage-subfolders { padding-inline-start: 12px; }';
   document.head.append(style);
   const expanded = new Set();
   const classify = button => groups.find(([, pattern]) => pattern.test((button.title || button.textContent).trim()));
