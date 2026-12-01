@@ -133,11 +133,20 @@ function groupCoverageFolders() {
   style.textContent += '#folderPanel button[data-folder-arrow] { position:relative; padding-inline-start:24px; } #folderPanel button[data-folder-arrow]::before { content:attr(data-folder-arrow); position:absolute; inset-inline-start:8px; color:#ad1234; }';
   document.head.append(style);
   const expanded = new Set();
+  const namedFolders = [
+    [/주택화재/, '주택화재'],
+    [/상품별\s*가이드/, '상품별가이드'],
+    [/실손/, '실손'],
+    [/월별\s*소식지/, '★ 월별 소식지'],
+    [/상품\s*개정/, '★상품 개정.인수 안내'],
+    [/월별\s*시책/, '★ 월별 시책안내'],
+    [/청약\s*프로세스/, '청약 프로세스.제도'],
+    [/업무\s*매뉴얼/, '업무 매뉴얼'],
+    [/엠톡\s*매뉴얼/, '엠톡 매뉴얼']
+  ];
   const folderOrder = [
     '전체 자료', /12월.*영업.*이슈/, ...groups.map(([name]) => name),
-    /변호사.*현물지원|운전자/, /보[.]?메[.]?라/, /주택화재/, /상품별 가이드/,
-    /실손/, /월별\s*소식지/, /상품\s*개정/, /월별\s*시책/, /청약\s*프로세스/,
-    /업무\s*매뉴얼/, /엠톡\s*매뉴얼/
+    ...namedFolders.map(([pattern]) => pattern), /보\.?메\.?라/
   ];
   const originalLabels = new WeakMap();
   function folderLabel(button) {
@@ -163,7 +172,7 @@ function groupCoverageFolders() {
   }
   function formatFolderLabels() {
     for (const button of panel.querySelectorAll('button')) {
-      folderLabel(button);
+      const originalLabel = folderLabel(button);
       const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const nodes = [];
       while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -176,6 +185,14 @@ function groupCoverageFolders() {
       if (bomera && bomera.data !== '보.메.라') {
         bomera.data = '보.메.라';
         button.title = '보.메.라';
+      }
+      if (!button.closest('details[data-coverage]')) {
+        const destination = namedFolders.find(([pattern]) => pattern.test(originalLabel));
+        const nameNode = destination && nodes.find(node => destination[0].test(node.data));
+        if (nameNode) {
+          nameNode.data = destination[1];
+          button.title = destination[1];
+        }
       }
       const labelNode = nodes.find(node => /^\s*\d+(?:-\d+)?\.\s+/.test(node.data));
       if (labelNode) labelNode.data = labelNode.data.replace(/^\s*\d+(?:-\d+)?\.\s+/, '');
