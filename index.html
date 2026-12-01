@@ -162,6 +162,7 @@ async function boot(raw, name, admin) {
   installIssueEditor();
   installManagerAdmin();
   warmUploads();
+  installMultiSave();
   installAppShortcut();
   prepareImagePreviews();
 }
@@ -491,6 +492,76 @@ function installDriveUpload() {
   });};
 }
 
+// PC: '선택 이미지 공유' → '선택 이미지 바탕화면에 저장'. 바탕화면에 새 폴더를 만들어 고른 이미지를 각각 저장합니다.
+// (휴대폰 등 폴더 저장을 지원하지 않는 곳은 기존 공유 기능 그대로)
+function installMultiSave() {
+  const button = document.getElementById('shareFiles');
+  const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
+  if (!button || mobile || !window.showDirectoryPicker) return;
+  const LABEL = '선택 이미지 바탕화면에 저장';
+  const keepLabel = () => { if (button.firstChild?.nodeType === 3 && button.textContent !== LABEL) button.textContent = LABEL; };
+  keepLabel();
+  new MutationObserver(keepLabel).observe(button, { childList: true, characterData: true, subtree: true });
+  const say = text => { const box = document.getElementById('feedback'); if (box) { box.textContent = text; clearTimeout(say.timer); say.timer = setTimeout(() => { box.textContent = ''; }, 9000); } else alert(text); };
+  const pad = n => String(n).padStart(2, '0');
+  const safe = name => String(name || '자료').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || '자료';
+  // 고른 저장 위치는 이 브라우저에 기억해 두고 다음부터 다시 묻지 않습니다(권한 확인만).
+  const db = () => new Promise((resolve, reject) => { const r = indexedDB.open('ga-save', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+  const loadHandle = async () => { try { const d = await db(); return await new Promise(resolve => { const g = d.transaction('h').objectStore('h').get('dir'); g.onsuccess = () => resolve(g.result || null); g.onerror = () => resolve(null); }); } catch { return null; } };
+  const saveHandle = async handle => { try { const d = await db(); d.transaction('h', 'readwrite').objectStore('h').put(handle, 'dir'); } catch {} };
+  async function pickBase() {
+    let base = await loadHandle();
+    if (base) {
+      try {
+        let state = await base.queryPermission({ mode: 'readwrite' });
+        if (state !== 'granted') state = await base.requestPermission({ mode: 'readwrite' });
+        if (state === 'granted') return base;
+      } catch {}
+    }
+    base = await window.showDirectoryPicker({ id: 'ga-share-save', startIn: 'desktop', mode: 'readwrite' });
+    await saveHandle(base);
+    return base;
+  }
+  document.addEventListener('click', async event => {
+    if (!event.target.closest || event.target.closest('#shareFiles') !== button) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    let items = [];
+    try { items = [...((0, eval)('typeof selected !== "undefined" ? selected : new Set()'))]; } catch {}
+    items = items.filter(item => item && !item.pdf);
+    if (!items.length) { say('저장할 이미지를 먼저 선택해 주세요.'); return; }
+    let base;
+    try { base = await pickBase(); } catch (error) { if (error?.name !== 'AbortError') say('저장 위치를 열지 못했어요.'); return; }
+    const now = new Date();
+    const folderName = '카톡전송_' + pad(now.getMonth() + 1) + pad(now.getDate()) + '_' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+    button.disabled = true;
+    try {
+      const folder = await base.getDirectoryHandle(folderName, { create: true });
+      const used = new Set();
+      let done = 0;
+      for (const [index, item] of items.entries()) {
+        say('바탕화면에 저장하는 중… ' + (index + 1) + ' / ' + items.length);
+        try {
+          const blob = await (await fetch(item.orig || item.url)).blob();
+          const ext = (String(item.name || '').match(/\.[A-Za-z0-9]{2,5}$/) || [''])[0] || ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }[blob.type] || '.png');
+          let name = safe(String(item.title || item.name).replace(/\.[A-Za-z0-9]{2,5}$/, '')) ;
+          let file = String(index + 1).padStart(2, '0') + '_' + name + ext;
+          while (used.has(file)) file = file.replace(ext, '_' + used.size + ext);
+          used.add(file);
+          const handle = await folder.getFileHandle(file, { create: true });
+          const writable = await handle.createWritable();
+          await writable.write(blob); await writable.close();
+          done++;
+        } catch {}
+      }
+      say(done + '장을 \'' + (base.name || '바탕화면') + ' › ' + folderName + '\' 폴더에 저장했어요. 그 폴더에서 Ctrl+A로 모두 골라 카카오톡 대화창에 끌어다 놓으세요.');
+    } catch {
+      say('저장하지 못했어요. 다시 해 주세요.');
+    } finally {
+      button.disabled = false;
+    }
+  }, true);
+}
+
 // 속도 개선: 로그인 후 잠시 뒤, 최근에 올린 이미지를 미리 받아 둡니다(한 번 받으면 이 기기에 암호화된 채로 보관).
 function warmUploads() {
   let started = false;
@@ -507,94 +578,123 @@ function warmUploads() {
   });
 }
 
-// 매니저 관리(관리자): 등록된 매니저코드 확인, 추가(입사), 비밀번호 초기화, 삭제(퇴사). 첫 비밀번호는 매니저코드입니다.
+// 매니저 관리(관리자): 등록된 매니저 확인(직급·소속), 추가(입사), 정보 수정, 관리자 지정·해제, 비밀번호 초기화, 삭제(퇴사).
+// 첫 비밀번호는 매니저코드입니다(관리자는 보안상 임시 비밀번호로 첫 로그인).
 function installManagerAdmin() {
   if (document.getElementById('gaMgrDialog')) return;
+  const RANKS = ['본부장', '지점장', '센터장', '팀장', '매니저'];
   const style = document.createElement('style');
   style.textContent = '#gaMgrBtn{display:none}body.ga-admin #gaMgrBtn{display:inline-flex}'
-    + '#gaMgrDialog{width:min(96vw,760px);max-height:92vh;border:0;border-radius:14px;padding:20px;box-sizing:border-box}#gaMgrDialog h2{margin:0 0 6px;font-size:21px}#gaMgrDialog h3{margin:16px 0 8px;font-size:16px}'
-    + '#gaMgrDialog .gm-note{color:#746871;font-size:14px;margin:0 0 10px}#gaMgrDialog input,#gaMgrDialog textarea{box-sizing:border-box;font:inherit;padding:9px 12px;border:1px solid #8d8389;border-radius:10px}'
-    + '#gaMgrDialog .gm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}#gaMgrDialog .gm-list{max-height:40vh;overflow:auto;border:1px solid #efe1e6;border-radius:10px;margin-top:8px}'
-    + '#gaMgrDialog table{width:100%;border-collapse:collapse;font-size:14px}#gaMgrDialog th,#gaMgrDialog td{padding:8px 10px;border-bottom:1px solid #f3ebee;text-align:start}#gaMgrDialog th{position:sticky;top:0;background:#faf5f7}'
-    + '#gaMgrDialog .gm-tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;background:#eef3ff;color:#1652d9}#gaMgrDialog .gm-tag.wait{background:#fff5bd;color:#6b4e00}#gaMgrDialog .gm-tag.admin{background:#fde3ea;color:#941333}'
-    + '#gaMgrDialog .gm-status{min-height:1.4em;color:#1652d9;font-weight:700;margin:8px 0}#gaMgrDialog textarea{width:100%;min-height:90px}';
+    + '#gaMgrDialog{width:min(98vw,980px);max-height:94vh;border:0;border-radius:14px;padding:20px;box-sizing:border-box}#gaMgrDialog h2{margin:0 0 6px;font-size:21px}#gaMgrDialog h3{margin:16px 0 8px;font-size:16px}'
+    + '#gaMgrDialog .gm-note{color:#746871;font-size:14px;margin:0 0 10px}#gaMgrDialog input,#gaMgrDialog textarea,#gaMgrDialog select{box-sizing:border-box;font:inherit;padding:8px 10px;border:1px solid #8d8389;border-radius:10px;background:#fff}'
+    + '#gaMgrDialog .gm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}#gaMgrDialog .gm-list{max-height:46vh;overflow:auto;border:1px solid #efe1e6;border-radius:10px;margin-top:8px}'
+    + '#gaMgrDialog table{width:100%;border-collapse:collapse;font-size:14px}#gaMgrDialog th,#gaMgrDialog td{padding:7px 8px;border-bottom:1px solid #f3ebee;text-align:start;vertical-align:middle}#gaMgrDialog th{position:sticky;top:0;background:#faf5f7;z-index:1}'
+    + '#gaMgrDialog td .action{padding:4px 8px;font-size:13px;margin:2px 4px 2px 0}#gaMgrDialog td input,#gaMgrDialog td select{padding:5px 7px;font-size:14px;width:100%}'
+    + '#gaMgrDialog .gm-tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;background:#eef3ff;color:#1652d9;white-space:nowrap}#gaMgrDialog .gm-tag.wait{background:#fff5bd;color:#6b4e00}#gaMgrDialog .gm-tag.admin{background:#fde3ea;color:#941333}'
+    + '#gaMgrDialog .gm-rank{font-weight:700}#gaMgrDialog .gm-status{min-height:1.4em;color:#1652d9;font-weight:700;margin:8px 0;white-space:pre-line}#gaMgrDialog .gm-temp{background:#fff5bd;border-radius:10px;padding:10px 12px;color:#26242c;font-weight:800;font-size:16px}#gaMgrDialog textarea{width:100%;min-height:90px}';
   document.head.append(style);
+  const rankOptions = (value = '') => '<option value="">(직급 없음)</option>' + RANKS.map(rank => '<option' + (rank === value ? ' selected' : '') + '>' + rank + '</option>').join('') + (value && !RANKS.includes(value) ? '<option selected>' + value + '</option>' : '');
   const dialog = document.createElement('dialog');
   dialog.id = 'gaMgrDialog';
-  dialog.innerHTML = '<h2>매니저 관리</h2><p class="gm-note">입사한 매니저를 추가하면 <b>첫 비밀번호는 매니저코드</b>예요. 첫 로그인 때 새 비밀번호를 정해요.</p>'
-    + '<h3>매니저 추가 (입사)</h3><div class="gm-row"><input data-gm-name placeholder="이름" maxlength="30" style="flex:1;min-width:120px"><input data-gm-id placeholder="매니저코드" maxlength="30" style="flex:1;min-width:140px"><button type="button" class="action primary" data-gm-add>추가</button></div>'
-    + '<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">여러 명 한 번에 추가 (엑셀 붙여넣기·파일)</summary><p class="gm-note" style="margin-top:8px">한 줄에 한 명씩 <b>이름, 매니저코드</b>를 적거나 엑셀에서 두 칸을 복사해 붙여 넣으세요. 엑셀(.xlsx)·CSV 파일도 올릴 수 있어요.</p><textarea data-gm-bulk placeholder="홍길동, 325000001&#10;김영희	325000002"></textarea><div class="gm-row" style="margin-top:8px"><input type="file" data-gm-file accept=".xlsx,.xls,.csv,.txt"><button type="button" class="action primary" data-gm-bulk-add>목록 추가</button></div></details>'
-    + '<p class="gm-status" role="status" data-gm-status></p>'
-    + '<h3>등록된 매니저 <span data-gm-count style="color:#746871;font-weight:400"></span></h3><input type="search" data-gm-search placeholder="이름이나 코드로 찾기" style="width:100%">'
-    + '<div class="gm-list"><table><thead><tr><th>이름</th><th>매니저코드</th><th>상태</th><th></th></tr></thead><tbody data-gm-body></tbody></table></div>'
+  dialog.innerHTML = '<h2>매니저 관리</h2><p class="gm-note">새로 추가한 매니저의 <b>첫 비밀번호는 매니저코드</b>예요. 관리자로 지정한 사람은 화면에 나오는 <b>임시 비밀번호</b>로 첫 로그인해요.</p>'
+    + '<h3>매니저 추가 (입사)</h3><div class="gm-row"><input data-gm-name placeholder="이름" maxlength="30" style="flex:1;min-width:100px"><input data-gm-id placeholder="매니저코드" maxlength="30" style="flex:1;min-width:120px"><select data-gm-rank>' + rankOptions('매니저') + '</select><input data-gm-branch placeholder="소속 (예: 충청GA-1지점)" maxlength="40" style="flex:1;min-width:150px"><button type="button" class="action primary" data-gm-add>추가</button></div>'
+    + '<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">여러 명 한 번에 추가 (엑셀 붙여넣기·파일)</summary><p class="gm-note" style="margin-top:8px">한 줄에 한 명씩 <b>소속, 이름, 매니저코드, 직급</b>(직급·소속은 없어도 돼요)을 적거나 엑셀에서 복사해 붙여 넣으세요. 엑셀(.xlsx)·CSV 파일도 올릴 수 있어요. 직급이 없으면 아래 기본 직급으로 들어가요.</p><textarea data-gm-bulk placeholder="충청GA-1지점	김상훈	113210137	지점장&#10;홍길동, 325000001"></textarea><div class="gm-row" style="margin-top:8px"><input type="file" data-gm-file accept=".xlsx,.xls,.csv,.txt"><label>기본 직급 <select data-gm-bulk-rank>' + rankOptions('매니저') + '</select></label><button type="button" class="action primary" data-gm-bulk-add>목록 추가</button></div></details>'
+    + '<div class="gm-status" role="status" data-gm-status></div>'
+    + '<h3>등록된 매니저 <span data-gm-count style="color:#746871;font-weight:400"></span></h3><div class="gm-row"><select data-gm-filter><option value="">전체 직급</option>' + RANKS.map(rank => '<option>' + rank + '</option>').join('') + '<option value="__none">(직급 없음)</option><option value="__admin">관리자만</option><option value="__wait">첫 로그인 전만</option></select><input type="search" data-gm-search placeholder="이름·코드·소속으로 찾기" style="flex:1;min-width:180px"></div>'
+    + '<div class="gm-list"><table><thead><tr><th>이름</th><th>매니저코드</th><th>직급</th><th>소속</th><th>상태</th><th></th></tr></thead><tbody data-gm-body></tbody></table></div>'
     + '<div class="actions" style="margin-top:14px"><button type="button" class="action" data-gm-close>닫기</button></div>';
   document.body.append(dialog);
   const q = selector => dialog.querySelector(selector);
   const status = q('[data-gm-status]');
-  let users = [];
+  const say = (text, temp) => { status.replaceChildren(document.createTextNode(text)); if (temp) { const box = document.createElement('div'); box.className = 'gm-temp'; box.textContent = '임시 비밀번호: ' + temp + '  (24시간 안에 첫 로그인, 본인에게 직접 전달해 주세요)'; status.append(box); } };
+  let users = [], editing = null;
+  const me = tokenId(savedToken());
   const call = async body => { const r = await api({ ...body, t: savedToken() }); if (!r.ok) throw Object.assign(new Error(r.err || 'failed'), { code: r.err }); return r; };
-  const reason = code => ({ forbidden: '관리자만 할 수 있어요.', expired: '로그인 시간이 지났어요. 다시 로그인해 주세요.', notfound: '등록되지 않은 코드예요.', admin: '관리자 계정과 본인은 여기서 바꿀 수 없어요.' }[code] || '처리하지 못했어요. 잠시 후 다시 해 주세요.');
+  const reason = code => ({ forbidden: '관리자만 할 수 있어요.', expired: '로그인 시간이 지났어요. 다시 로그인해 주세요.', notfound: '등록되지 않은 코드예요.', admin: '관리자 계정은 삭제할 수 없어요. 먼저 관리자를 해제해 주세요.', self: '본인 계정은 여기서 바꿀 수 없어요.', last: '관리자가 한 명은 있어야 해요.' }[code] || '처리하지 못했어요. 잠시 후 다시 해 주세요.');
+  const rankOrder = rank => { const i = RANKS.indexOf(rank); return i < 0 ? (rank ? RANKS.length - 0.5 : RANKS.length) : i; };
+  const button = (text, onClick, danger) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'action'; b.textContent = text; if (danger) b.style.cssText = 'border-color:#8a1230;color:#8a1230'; b.onclick = onClick; return b; };
   function draw() {
     const words = q('[data-gm-search]').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const list = users.filter(user => words.every(word => (user.name + ' ' + user.id).toLowerCase().includes(word)));
-    q('[data-gm-count]').textContent = '(' + users.length + '명)';
+    const filter = q('[data-gm-filter]').value;
+    const list = users.filter(user => words.every(word => (user.name + ' ' + user.id + ' ' + (user.branch || '') + ' ' + (user.rank || '')).toLowerCase().includes(word)))
+      .filter(user => !filter || (filter === '__none' ? !user.rank : filter === '__admin' ? user.admin : filter === '__wait' ? !user.active : user.rank === filter))
+      .sort((a, b) => rankOrder(a.rank) - rankOrder(b.rank) || String(a.branch || '').localeCompare(String(b.branch || ''), 'ko', { numeric: true }) || String(a.name).localeCompare(String(b.name), 'ko'));
+    q('[data-gm-count]').textContent = '(' + list.length + (list.length !== users.length ? ' / 전체 ' + users.length : '') + '명)';
     q('[data-gm-body]').replaceChildren(...list.map(user => {
       const row = document.createElement('tr');
-      row.innerHTML = '<td></td><td></td><td></td><td style="white-space:nowrap"></td>';
-      row.children[0].textContent = user.name;
-      row.children[1].textContent = user.id;
+      row.innerHTML = '<td></td><td></td><td></td><td></td><td></td><td></td>';
+      const [nameCell, idCell, rankCell, branchCell, stateCell, actCell] = row.children;
+      idCell.textContent = user.id;
+      if (editing === user.id) {
+        nameCell.innerHTML = '<input data-e-name maxlength="30">'; nameCell.firstChild.value = user.name;
+        rankCell.innerHTML = '<select data-e-rank>' + rankOptions(user.rank || '') + '</select>';
+        branchCell.innerHTML = '<input data-e-branch maxlength="40">'; branchCell.firstChild.value = user.branch || '';
+        actCell.append(button('저장', async () => {
+          try { await call({ a: 'user_upd', id: user.id, name: row.querySelector('[data-e-name]').value, rank: row.querySelector('[data-e-rank]').value, branch: row.querySelector('[data-e-branch]').value }); editing = null; say(user.name + '님 정보를 저장했어요.'); await load(); } catch (error) { say(reason(error.code)); }
+        }), button('취소', () => { editing = null; draw(); }));
+      } else {
+        nameCell.textContent = user.name;
+        rankCell.innerHTML = '<span class="gm-rank"></span>'; rankCell.firstChild.textContent = user.rank || '-';
+        branchCell.textContent = user.branch || '-';
+        actCell.append(button('수정', () => { editing = user.id; draw(); }));
+        if (user.id !== me) {
+          actCell.append(button(user.admin ? '관리자 해제' : '관리자 지정', async () => {
+            if (!confirm(user.name + '(' + user.id + ')님을 관리자' + (user.admin ? '에서 해제할까요?' : '로 지정할까요?\n관리자는 자료 업로드·폴더 관리·매니저 관리를 할 수 있어요.'))) return;
+            try { const r = await call({ a: 'admin_set', id: user.id, admin: !user.admin }); say(user.name + '님을 관리자' + (user.admin ? '에서 해제했어요.' : '로 지정했어요.' + (r.temp ? '' : ' 지금 쓰는 비밀번호로 로그인하면 관리자 버튼이 보여요.')), r.temp); await load(); } catch (error) { say(reason(error.code)); }
+          }));
+          actCell.append(button('비밀번호 초기화', async () => {
+            if (!confirm(user.name + '(' + user.id + ')님의 비밀번호를 초기화할까요?' + (user.admin ? '\n관리자는 화면에 나오는 임시 비밀번호로 로그인해요.' : '\n다음 로그인 때 매니저코드로 들어가 새 비밀번호를 정해요.'))) return;
+            try { const r = await call({ a: 'user_reset', id: user.id }); say(user.name + '님 비밀번호를 초기화했어요.', r.temp); await load(); } catch (error) { say(reason(error.code)); }
+          }));
+          if (!user.admin) actCell.append(button('삭제', async () => {
+            if (!confirm(user.name + '(' + user.id + ')님을 삭제할까요? (퇴사 처리)\n삭제하면 이 코드로 더 이상 로그인할 수 없어요.')) return;
+            try { await call({ a: 'user_del', id: user.id }); say(user.name + '님을 삭제했어요.'); await load(); } catch (error) { say(reason(error.code)); }
+          }, true));
+        }
+      }
       const tag = document.createElement('span');
       tag.className = 'gm-tag' + (user.admin ? ' admin' : user.active ? '' : ' wait');
-      tag.textContent = user.admin ? '관리자' : user.active ? '사용 중' : '첫 로그인 전';
-      row.children[2].append(tag);
-      if (!user.admin) {
-        const reset = document.createElement('button'); reset.type = 'button'; reset.className = 'action'; reset.textContent = '비밀번호 초기화'; reset.style.marginInlineEnd = '6px';
-        reset.onclick = async () => {
-          if (!confirm(user.name + '(' + user.id + ')님의 비밀번호를 초기화할까요?\n다음 로그인 때 매니저코드로 들어가 새 비밀번호를 정해요.')) return;
-          try { await call({ a: 'user_reset', id: user.id }); status.textContent = user.name + '님 비밀번호를 초기화했어요.'; await load(); } catch (error) { status.textContent = reason(error.code); }
-        };
-        const del = document.createElement('button'); del.type = 'button'; del.className = 'action'; del.textContent = '삭제'; del.style.cssText = 'border-color:#8a1230;color:#8a1230';
-        del.onclick = async () => {
-          if (!confirm(user.name + '(' + user.id + ')님을 삭제할까요? (퇴사 처리)\n삭제하면 이 코드로 더 이상 로그인할 수 없어요.')) return;
-          try { await call({ a: 'user_del', id: user.id }); status.textContent = user.name + '님을 삭제했어요.'; await load(); } catch (error) { status.textContent = reason(error.code); }
-        };
-        row.children[3].append(reset, del);
-      }
+      tag.textContent = (user.admin ? '관리자 · ' : '') + (user.active ? '사용 중' : '첫 로그인 전');
+      stateCell.append(tag);
       return row;
     }));
   }
   async function load() {
-    try { users = (await call({ a: 'user_list' })).users || []; draw(); } catch (error) { status.textContent = reason(error.code); }
+    try { users = (await call({ a: 'user_list' })).users || []; draw(); } catch (error) { say(reason(error.code)); }
   }
-  function parseLines(text) {
+  function parseLines(text, defaultRank) {
     const out = [];
     for (const line of String(text || '').split(/\r?\n/)) {
       const cells = line.split(/[\t,;]|\s{2,}/).map(cell => cell.trim()).filter(Boolean);
       const parts = cells.length >= 2 ? cells : line.trim().split(/\s+/);
       const id = parts.find(part => /^[0-9A-Za-z_-]{3,30}$/.test(part) && /\d/.test(part));
-      const name = parts.filter(part => part !== id).join(' ').trim();
-      if (id && name && !/코드|이름|성명/.test(name)) out.push({ id, name });
+      if (!id) continue;
+      const rest = parts.filter(part => part !== id);
+      const rank = rest.find(part => RANKS.includes(part) || /(본부장|지점장|센터장|팀장|매니저)$/.test(part)) || '';
+      const branch = rest.find(part => part !== rank && /(GA|지점|본부|센터|팀)/.test(part) && !/(본부장|지점장|센터장|팀장)$/.test(part)) || '';
+      const name = rest.filter(part => part !== rank && part !== branch).join(' ').trim();
+      if (name && !/코드|이름|성명|소속|직급/.test(name)) out.push({ id, name, rank: rank || defaultRank, branch });
     }
     return out;
   }
   async function addUsers(list) {
-    if (!list.length) { status.textContent = '추가할 이름과 매니저코드를 확인해 주세요.'; return; }
-    status.textContent = list.length + '명 추가하는 중…';
+    if (!list.length) { say('추가할 이름과 매니저코드를 확인해 주세요.'); return; }
+    say(list.length + '명 추가하는 중…');
     try {
       const r = await call({ a: 'user_add', users: list });
       const exists = (r.skipped || []).filter(item => item.why === 'exists').map(item => item.id);
       const bad = (r.skipped || []).filter(item => item.why === 'bad').map(item => item.id || '(빈 코드)');
-      status.textContent = (r.added || []).length + '명 추가했어요.' + (exists.length ? ' 이미 있는 코드: ' + exists.join(', ') + '.' : '') + (bad.length ? ' 형식이 맞지 않음: ' + bad.join(', ') + '.' : '');
+      say((r.added || []).length + '명 추가했어요.' + (exists.length ? '\n이미 있는 코드(건너뜀): ' + exists.join(', ') : '') + (bad.length ? '\n형식이 맞지 않음: ' + bad.join(', ') : ''));
       await load();
       return true;
-    } catch (error) { status.textContent = reason(error.code); }
+    } catch (error) { say(reason(error.code)); }
   }
   q('[data-gm-add]').onclick = async () => {
     const name = q('[data-gm-name]').value.trim(), id = q('[data-gm-id]').value.trim();
-    if (!name || !id) { status.textContent = '이름과 매니저코드를 모두 적어 주세요.'; return; }
-    if (await addUsers([{ id, name }])) { q('[data-gm-name]').value = ''; q('[data-gm-id]').value = ''; }
+    if (!name || !id) { say('이름과 매니저코드를 모두 적어 주세요.'); return; }
+    if (await addUsers([{ id, name, rank: q('[data-gm-rank]').value, branch: q('[data-gm-branch]').value.trim() }])) { q('[data-gm-name]').value = ''; q('[data-gm-id]').value = ''; q('[data-gm-branch]').value = ''; }
   };
-  q('[data-gm-bulk-add]').onclick = async () => { if (await addUsers(parseLines(q('[data-gm-bulk]').value))) q('[data-gm-bulk]').value = ''; };
+  q('[data-gm-bulk-add]').onclick = async () => { if (await addUsers(parseLines(q('[data-gm-bulk]').value, q('[data-gm-bulk-rank]').value))) q('[data-gm-bulk]').value = ''; };
   q('[data-gm-file]').onchange = async event => {
     const file = event.target.files[0]; if (!file) return;
     try {
@@ -604,19 +704,20 @@ function installManagerAdmin() {
         const book = XLSX.read(await file.arrayBuffer(), { type: 'array' });
         text = XLSX.utils.sheet_to_csv(book.Sheets[book.SheetNames[0]], { FS: '\t' });
       } else text = await file.text();
-      const list = parseLines(text);
-      q('[data-gm-bulk]').value = list.map(item => item.name + '\t' + item.id).join('\n');
-      status.textContent = list.length + '명을 읽었어요. 확인 후 [목록 추가]를 눌러 주세요.';
-    } catch { status.textContent = '파일을 읽지 못했어요. 엑셀에서 복사해 붙여 넣어 주세요.'; }
+      const list = parseLines(text, q('[data-gm-bulk-rank]').value);
+      q('[data-gm-bulk]').value = list.map(item => [item.branch, item.name, item.id, item.rank].filter(Boolean).join('\t')).join('\n');
+      say(list.length + '명을 읽었어요. 확인 후 [목록 추가]를 눌러 주세요.');
+    } catch { say('파일을 읽지 못했어요. 엑셀에서 복사해 붙여 넣어 주세요.'); }
     event.target.value = '';
   };
   q('[data-gm-search]').oninput = draw;
+  q('[data-gm-filter]').onchange = draw;
   q('[data-gm-close]').onclick = () => dialog.close();
-  const button = document.createElement('button');
-  button.type = 'button'; button.id = 'gaMgrBtn'; button.className = 'action'; button.textContent = '매니저 관리';
-  button.onclick = () => { status.textContent = ''; dialog.showModal(); load(); };
+  const open = document.createElement('button');
+  open.type = 'button'; open.id = 'gaMgrBtn'; open.className = 'action'; open.textContent = '매니저 관리';
+  open.onclick = () => { say(''); editing = null; dialog.showModal(); load(); };
   const anchor = document.getElementById('gaPw') || document.getElementById('gaLogout');
-  if (anchor) anchor.after(button); else document.querySelector('header')?.append(button);
+  if (anchor) anchor.after(open); else document.querySelector('header')?.append(open);
 }
 
 // 이슈 및 신담보: 관리자는 ＋로 기존 자료를 찾아 추가하고, ×로 뺄 수 있습니다(서버에 저장되어 모두에게 같게 보임).
