@@ -129,13 +129,51 @@ function groupCoverageFolders() {
   style.textContent = '#folderPanel details[data-coverage] { margin: 2px 0; } #folderPanel details[data-coverage] > summary { cursor: pointer; padding: 9px 12px; border-radius: 8px; color: #1652d9; font-weight: 800; } #folderPanel details[data-coverage] > summary::marker { color: #ad1234; } #folderPanel details[data-coverage] > summary:hover, #folderPanel details[data-coverage] > summary:focus-visible { background: #fce6ec; } #folderPanel .coverage-subfolders { padding-inline-start: 12px; }';
   document.head.append(style);
   const expanded = new Set();
-  const classify = button => groups.find(([, pattern]) => pattern.test((button.title || button.textContent).trim()));
+  const folderOrder = [
+    '전체 자료', /12월.*영업.*이슈/, ...groups.map(([name]) => name),
+    /변호사.*현물지원|운전자/, /보[.]?메[.]?라/, /주택화재/, /상품별 가이드/,
+    /실손/, /월별\s*소식지/, /상품\s*개정/, /월별\s*시책/, /청약\s*프로세스/,
+    /업무\s*매뉴얼/, /엠톡\s*매뉴얼/
+  ];
+  const originalLabels = new WeakMap();
+  function folderLabel(button) {
+    if (!originalLabels.has(button)) originalLabels.set(button, (button.title || button.textContent).trim());
+    return originalLabels.get(button);
+  }
+  function formatFolderLabels() {
+    for (const button of panel.querySelectorAll('button')) {
+      const label = folderLabel(button);
+      const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      const labelNode = nodes.find(node => /^\s*\d+(?:-\d+)?\.\s+/.test(node.data));
+      if (labelNode) labelNode.data = labelNode.data.replace(/^\s*\d+(?:-\d+)?\.\s+/, '');
+      const counter = nodes.findLast(node => node.data.trim());
+      const countNode = nodes.slice(1).findLast(node => /^\s*\d+\s*$/.test(node.data) && node.data.trim() !== label);
+      if (countNode && (countNode === counter || /^[▾▸▼▶]$/.test(counter.data.trim()))) countNode.data = '';
+    }
+  }
+  function orderFolders(host) {
+    const rows = [...host.children];
+    function rank(row) {
+      const button = row.matches('button') ? row : row.querySelector('button');
+      const name = row.dataset.coverage || (button && folderLabel(button)) || '';
+      const index = folderOrder.findIndex(item => typeof item === 'string' ? name === item || name.startsWith(item + ' ') : item.test(name));
+      return index < 0 ? folderOrder.length : index;
+    }
+    const sorted = [...rows].sort((a, b) => rank(a) - rank(b));
+    if (sorted.some((row, index) => row !== rows[index])) host.append(...sorted);
+  }
+  const classify = button => groups.find(([, pattern]) => pattern.test(folderLabel(button)));
   const observer = new MutationObserver(renderGroups);
   function renderGroups() {
     observer.disconnect();
     try {
       const buttons = [...panel.querySelectorAll('button')].filter(button => !button.closest('details[data-coverage]') && classify(button));
-      if (!buttons.length) return;
+      if (!buttons.length) {
+        formatFolderLabels();
+        return;
+      }
       let host = buttons[0].parentElement;
       while (host !== panel && !buttons.every(button => host.contains(button))) host = host.parentElement;
       const rows = new Map();
@@ -171,6 +209,8 @@ function groupCoverageFolders() {
         section.lastElementChild.append(...members);
       }
       anchor.remove();
+      orderFolders(host);
+      formatFolderLabels();
     } finally {
       observer.observe(panel, { childList: true, subtree: true });
     }
