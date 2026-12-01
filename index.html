@@ -190,7 +190,7 @@ function groupCoverageFolders() {
     });
     host.append(button);
   }
-  const isAllFolder = button => /^\s*전체\s*자료(?:\s|$)/.test(button.textContent);
+  const isAllFolder = button => /전체\s*자료/.test(button.innerText || button.textContent);
   function orderFolders(host) {
     addDecemberFolder(host);
     const rows = [...host.children];
