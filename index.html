@@ -707,17 +707,18 @@ function installDriverChecklist() {
     + '#gaDriver .dv-tool{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 14px;padding:12px 14px;background:#fff7f8;border:1px solid #f1d4da;border-radius:14px}#gaDriver .dv-tool label{font-weight:800}'
     + '#gaDriver .dv-tool input{width:130px;min-height:42px;padding:6px 12px;border:1.5px solid #b51b3a;border-radius:10px;font:inherit;font-size:18px;text-align:center;background:#fff}#gaDriver .dv-tool .action{min-height:42px}'
     + '#gaDriver .dv-tool .dv-none.on{background:#26242c;color:#fff;border-color:#26242c}#gaDriver .dv-hint{width:100%;margin:2px 0 0;color:#746871;font-size:13px}'
-    + '#gaDriver .dv-view{max-width:760px;margin:0 auto}#gaDriver .dv-view img{display:block;width:100%;height:auto;border-radius:10px;box-shadow:0 2px 14px rgba(0,0,0,.1);background:#fff}'
+    + '#gaDriver .dv-view{max-width:760px;margin:0 auto}#gaDriver .dv-view img{display:block;width:100%;height:auto;margin:0 auto;border-radius:10px;box-shadow:0 2px 14px rgba(0,0,0,.1);background:#fff}'
     + '#gaDriver .dv-share{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 4px;justify-content:center}'
-    + '#gaDriver .dv-msg{max-width:760px;margin:16px auto 0;background:#fff;border:1px solid #f1d4da;border-radius:14px;padding:14px}#gaDriver .dv-msg label{font-weight:800}#gaDriver .dv-msg small{color:#746871;font-weight:600}#gaDriver .dv-msg textarea{display:block;width:100%;box-sizing:border-box;margin-top:8px;padding:10px 12px;border:1px solid #8d8389;border-radius:10px;font:inherit;font-size:16px;line-height:1.6;resize:vertical;background:#fffdfd}'
+    + '#gaDriver{container-type:inline-size}#gaDriver .dv-body{display:grid;grid-template-columns:1fr;gap:16px}@container (min-width:560px){#gaDriver .dv-body{grid-template-columns:minmax(0,1.1fr) minmax(250px,1fr);align-items:start}#gaDriver .dv-view img{max-height:calc(100vh - 230px);width:auto;max-width:100%}#gaDriver .dv-msg{position:sticky;top:12px;margin:0!important}#gaDriver .dv-msg textarea{min-height:calc(100vh - 360px)}}'
+    + '#gaDriver .dv-msg{max-width:760px;margin:0 auto;background:#fff;border:1px solid #f1d4da;border-radius:14px;padding:14px}#gaDriver .dv-msg label{font-weight:800}#gaDriver .dv-msg small{color:#746871;font-weight:600}#gaDriver .dv-msg textarea{display:block;width:100%;box-sizing:border-box;margin-top:8px;padding:10px 12px;border:1px solid #8d8389;border-radius:10px;font:inherit;font-size:16px;line-height:1.6;resize:vertical;background:#fffdfd}'
     + '#tabDriver.pane-tab{background:#d4122e!important;color:#fff!important;border-color:#d4122e!important;font-weight:800}#tabDriver.pane-tab:hover{background:#b80d24!important}#tabDriver.pane-tab[aria-selected=true]{background:#a50a20!important;box-shadow:inset 0 -4px 0 #ffd43b}';
   document.head.append(css);
   const wrap = document.createElement('section');
   wrap.id = 'gaDriver';
   wrap.innerHTML = '<div class="dv-tool"><label for="dvYm">가입 년/월</label><input id="dvYm" inputmode="numeric" placeholder="예: 2021.03" maxlength="10" autocomplete="off"><button type="button" class="action primary" data-dv-go>확인</button><button type="button" class="action dv-none" data-dv-none>미가입</button><button type="button" class="action" data-dv-reset>처음으로</button><p class="dv-hint">운전자보험 가입 년/월을 넣으면(예: 2021.03, 202103) 그때 이미 들어 있던 보장은 ✔, 이후 새로 생긴 보장은 🔒로 표시돼요.</p></div>'
-    + '<div class="dv-view"><img alt="운전자보장 체크리스트" data-dv-img></div>'
-    + '<div class="dv-share"><button type="button" class="action primary" data-dv-copy></button><button type="button" class="action" data-dv-save>이미지 저장</button></div>'
-    + '<div class="dv-msg" hidden><label for="dvMsg">카톡 안내 문구 <small>(고쳐서 써도 돼요)</small></label><textarea id="dvMsg" rows="8"></textarea><div class="dv-share"><button type="button" class="action primary" data-dv-msgcopy>문구 복사</button></div></div>';
+    + '<div class="dv-body"><div class="dv-left"><div class="dv-view"><img alt="운전자보장 체크리스트" data-dv-img></div>'
+    + '<div class="dv-share"><button type="button" class="action primary" data-dv-copy></button><button type="button" class="action" data-dv-save>이미지 저장</button></div></div>'
+    + '<div class="dv-msg"><label for="dvMsg">카톡 안내 문구 <small>(고쳐서 써도 돼요)</small></label><textarea id="dvMsg" rows="12" placeholder="가입 년/월을 넣고 [확인]을 누르거나 [미가입]을 누르면 안내 문구가 여기에 만들어져요."></textarea><div class="dv-share"><button type="button" class="action primary" data-dv-msgcopy>문구 복사</button></div></div></div>';
   content.append(wrap);
   const q = s => wrap.querySelector(s);
   const input = q('#dvYm'), view = q('[data-dv-img]');
@@ -803,7 +804,7 @@ function installDriverChecklist() {
     }
     return lines.join('\n');
   }
-  const showMessage = (ym, none) => { msgText.value = buildMessage(ym, none); msgBox.hidden = false; msgText.rows = Math.max(4, msgText.value.split('\n').length + 1); };
+  const showMessage = (ym, none) => { msgText.value = buildMessage(ym, none); };
   q('[data-dv-msgcopy]').onclick = async () => {
     try { await navigator.clipboard.writeText(msgText.value); note('문구를 복사했어요. 카카오톡에 붙여넣으세요.'); }
     catch { msgText.select(); try { document.execCommand('copy'); note('문구를 복사했어요. 카카오톡에 붙여넣으세요.'); } catch { note('문구를 길게 눌러 복사해 주세요.'); } }
@@ -819,7 +820,7 @@ function installDriverChecklist() {
   q('[data-dv-go]').onclick = go;
   input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   q('[data-dv-none]').onclick = async () => { input.value = ''; q('[data-dv-none]').classList.add('on'); showMessage('', true); try { await draw('', true); } catch { note('리플릿 이미지를 불러오지 못했어요. 새로고침 후 다시 해 주세요.'); } };
-  q('[data-dv-reset]').onclick = () => { input.value = ''; msgBox.hidden = true; q('[data-dv-none]').classList.remove('on'); if (view.dataset.url) URL.revokeObjectURL(view.dataset.url); view.dataset.url = ''; view.src = BASIC; current = { blob: null, label: '' }; };
+  q('[data-dv-reset]').onclick = () => { input.value = ''; msgText.value = ''; q('[data-dv-none]').classList.remove('on'); if (view.dataset.url) URL.revokeObjectURL(view.dataset.url); view.dataset.url = ''; view.src = BASIC; current = { blob: null, label: '' }; };
   // 지금 보이는 이미지로 복사·공유·저장
   const ua = navigator.userAgent || '';
   const MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
