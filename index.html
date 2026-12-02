@@ -178,6 +178,7 @@ async function boot(raw, name, admin) {
   installPdfDelete();
   installDriverChecklist();
   installFolderDelete();
+  installMtalkDownload();
   installAppShortcut();
   prepareImagePreviews();
 }
@@ -1005,6 +1006,25 @@ function installFolderDelete() {
     queue();
   });
   queue();
+}
+
+// 엠톡 매뉴얼 폴더: 맨 위에 '엠톡 매니저 설치파일 받기' 버튼(구글 드라이브, 약 273MB).
+function installMtalkDownload() {
+  const URL_ = 'https://drive.google.com/file/d/1nNR-KF-mwQDxx7q1t-Nz3YOBygH2yHXd/view?usp=sharing';
+  const sel = document.getElementById('category');
+  const grid = document.getElementById('grid');
+  if (!sel || !grid) { setTimeout(installMtalkDownload, 500); return; }
+  const box = document.createElement('div');
+  box.id = 'gaMtalk';
+  box.style.cssText = 'display:none;align-items:center;gap:14px;flex-wrap:wrap;margin:0 0 14px;padding:16px 18px;border-radius:14px;background:#fff8e1;border:2px solid #ffd43b';
+  box.innerHTML = '<div style="flex:1;min-width:220px"><div style="font-size:18px;font-weight:800">💻 엠톡 매니저 프로그램 설치</div><div style="font-size:14px;color:#5b5560;margin-top:4px;line-height:1.5">① 버튼을 눌러 드라이브에서 <b>다운로드</b>(약 273MB) → ② 압축 풀기 → ③ <b>MeritzTalkManager.exe</b> 실행<br>처음 실행 때 "Windows의 PC 보호" 창이 뜨면 <b>[추가 정보] → [실행]</b>을 눌러 주세요. 자세한 내용은 압축 안의 <b>처음_사용자_설명서.txt</b>를 보세요.</div></div>'
+    + '<a class="action primary" target="_blank" rel="noopener" style="text-decoration:none;padding:12px 18px;font-size:16px;white-space:nowrap" href="' + URL_ + '">⬇ 설치파일 받기</a>';
+  grid.before(box);
+  const sync = () => { const v = sel.value || ''; const on = /엠톡\s*매뉴얼/.test(v); box.style.display = on ? 'flex' : 'none'; };
+  sel.addEventListener('change', () => queueMicrotask(sync));
+  new MutationObserver(sync).observe(document.getElementById('folderPanel') || document.body, { attributes: true, subtree: true, attributeFilter: ['class', 'aria-pressed'] });
+  setInterval(sync, 1500);
+  sync();
 }
 
 // 매니저 관리(관리자): 등록된 매니저 확인(직급·소속), 추가(입사), 정보 수정, 관리자 지정·해제, 비밀번호 초기화, 삭제(퇴사).
