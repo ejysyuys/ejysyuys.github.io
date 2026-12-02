@@ -844,17 +844,17 @@ function installFolderDelete() {
   let conf = { hiddenFolders: [], restore: {} };
   const tok = () => savedToken();
   const nodes = () => { try { const n = window.__folderNodes; return (typeof n === 'function' ? n() : n) || []; } catch { return []; } };
-  const flat = () => { const out = []; for (const n of nodes()) { out.push({ name: n.name, value: n.value, depth: 0 }); for (const k of n.kids || []) { out.push({ name: k.name, value: k.value, depth: 1 }); for (const k2 of k.kids || []) out.push({ name: k2.name, value: k2.value, depth: 2 }); } } return out; };
+  const flat = () => {
+    // 왼쪽 폴더 필터(#category)의 목록을 그대로 씁니다(없으면 폴더 트리에서).
+    const sel = document.getElementById('category');
+    const opts = sel ? [...sel.options].filter(o => o.value && o.value !== '__top__' && !/^group:/.test(o.value)) : [];
+    if (opts.length) return opts.map(o => { const t = o.textContent; const depth = /^\s*└/.test(t) ? (o.value.split('/').length > 2 ? 2 : 1) : 0; return { name: t.replace(/^[\s└]+/, '').trim(), value: o.value, depth }; }).filter((n, i, a) => a.findIndex(m => m.value === n.value) === i);
+    const out = []; for (const n of nodes()) { out.push({ name: n.name, value: n.value, depth: 0 }); for (const k of n.kids || []) { out.push({ name: k.name, value: k.value, depth: 1 }); for (const k2 of k.kids || []) out.push({ name: k2.name, value: k2.value, depth: 2 }); } } return out; };
   const display = v => { try { return window.__gaFolderPath ? window.__gaFolderPath(v) : v; } catch { return v; } };
   const under = (value, folder) => value === folder || String(value || '').startsWith(folder + '/');
   const isHidden = value => !!value && conf.hiddenFolders.some(folder => under(value, folder));
   const allItems = () => { try { return (0, eval)('typeof data !== "undefined" ? data : []') || []; } catch { return []; } };
   const saveConf = () => api({ a: 'edit_set', key: KEY, meta: { title: '폴더 설정', category: '', sourceDate: '', text: JSON.stringify(conf), issue: false, hidden: true }, t: tok() });
-  shared.db.collection('edits').onSnapshot(snap => {
-    const doc = snap.docs.find(item => item.id === KEY);
-    try { const c = JSON.parse((doc && doc.data().text) || '{}'); conf = { hiddenFolders: c.hiddenFolders || [], restore: c.restore || {} }; } catch {}
-    queue();
-  });
   // 숨긴 폴더는 왼쪽 목록·업로드 분류·폴더 관리 선택지에서 빼요.
   let pending = false;
   function queue() { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; apply(); }); }
@@ -872,27 +872,44 @@ function installFolderDelete() {
     drawBox();
   }
   new MutationObserver(queue).observe(document.body, { childList: true, subtree: true });
-  // [폴더 관리] 안의 삭제 칸
+  // [폴더 관리] 아래 목록: 줄마다 ▲위로 ▼아래로 옆에 [삭제] 버튼. 삭제한 폴더는 맨 아래 [되살리기] 목록에 남아요.
+  const rowValue = li => {
+    const raw = li.querySelector('.fm-name')?.dataset.rawName;
+    if (!raw) return null;
+    const indent = parseFloat(li.style.paddingLeft) || 0;
+    if (!indent) return (nodes().find(n => n.name === raw) || {}).value || null;
+    let top = li.previousElementSibling;
+    while (top && (parseFloat(top.style.paddingLeft) || 0)) top = top.previousElementSibling;
+    const topNode = top && nodes().find(n => n.name === top.querySelector('.fm-name')?.dataset.rawName);
+    const find = list => { for (const k of list || []) { if (k.name === raw || String(k.value).split('/').pop() === raw) return k.value; const d = find(k.kids); if (d) return d; } return null; };
+    return topNode ? find(topNode.kids) : null;
+  };
   let box = null;
   function drawBox() {
-    const fm = document.querySelector('[data-ga-fm]');
-    if (!fm || !document.body.classList.contains('ga-admin')) return;
+    const dialog = document.getElementById('folderManager');
+    const listBox = dialog && dialog.querySelector('.fm-list');
+    if (!listBox || !document.body.classList.contains('ga-admin')) return;
+    for (const li of listBox.querySelectorAll('li')) {
+      const value = rowValue(li);
+      const gone = isHidden(value);
+      if (li.style.display !== (gone ? 'none' : '')) li.style.display = gone ? 'none' : '';
+      // 원래 있던(직접 만든 폴더용) 삭제 버튼은 숨기고, 모든 폴더에 같은 [삭제] 버튼을 붙여요.
+      li.querySelectorAll('button').forEach(b => { if (!b.dataset.gaFdel && b.textContent.trim() === '삭제' && b.style.display !== 'none') b.style.display = 'none'; });
+      if (value && !li.querySelector('[data-ga-fdel]')) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'action'; b.dataset.gaFdel = '1'; b.textContent = '삭제';
+        b.style.cssText = 'border-color:#8a1230;color:#8a1230;margin-inline-start:4px';
+        b.onclick = event => { event.preventDefault(); event.stopPropagation(); run(rowValue(li), b); };
+        const arrows = [...li.querySelectorAll('button')].filter(x => /아래로|위로/.test(x.textContent));
+        if (arrows.length) arrows[arrows.length - 1].after(b); else li.append(b);
+      }
+    }
     if (!box || !box.isConnected) {
       box = document.createElement('div');
-      box.dataset.gaFdel = '';
-      box.style.cssText = 'display:grid;gap:8px;background:#fff;border:1px solid #f0c9d1;border-radius:12px;padding:14px;margin:0 0 12px';
-      box.innerHTML = '<strong style="color:#8a1230">🗑 폴더 삭제</strong><div style="display:flex;gap:8px;flex-wrap:wrap"><select data-fd-pick style="flex:1;min-width:200px;min-height:44px;padding:8px 12px;border:1px solid #8d8389;border-radius:10px;background:#fff;font:inherit;font-weight:400"></select><button type="button" class="action" data-fd-go style="border-color:#8a1230;color:#8a1230">폴더 삭제</button></div><small data-fd-status style="color:#1652d9;font-weight:700"></small><div data-fd-list></div>';
-      fm.after(box);
-      box.querySelector('[data-fd-go]').onclick = run;
-    }
-    const pick = box.querySelector('[data-fd-pick]');
-    const current = pick.value;
-    const options = flat().filter(n => !isHidden(n.value));
-    const sig = options.map(n => n.value).join('|');
-    if (pick.dataset.sig !== sig) {
-      pick.dataset.sig = sig;
-      pick.replaceChildren(new Option('삭제할 폴더를 고르세요', ''), ...options.map(n => new Option((n.depth ? '　'.repeat(n.depth) + '└ ' : '') + (display(n.value).split(' › ').pop() || n.name), n.value)));
-      pick.value = options.some(n => n.value === current) ? current : '';
+      box.dataset.gaFdelBox = '';
+      box.style.cssText = 'display:grid;gap:6px;margin:12px 0 0';
+      box.innerHTML = '<small data-fd-status style="color:#1652d9;font-weight:700"></small><div data-fd-list></div>';
+      listBox.after(box);
     }
     const list = box.querySelector('[data-fd-list]');
     const lsig = conf.hiddenFolders.join('|');
@@ -910,14 +927,13 @@ function installFolderDelete() {
     }
   }
   const status = text => { const s = box?.querySelector('[data-fd-status]'); if (s) s.textContent = text; };
-  async function run() {
-    const value = box.querySelector('[data-fd-pick]').value;
-    if (!value) { status('삭제할 폴더를 먼저 골라 주세요.'); return; }
+  async function run(value, btn) {
+    if (!value) { alert('이 폴더를 찾지 못했어요. 새로고침 후 다시 해 주세요.'); return; }
     const name = display(value);
     const items = allItems().filter(item => under(item.category, value) && !item.hidden);
     const up = items.filter(item => item.uploaded), base = items.filter(item => !item.uploaded);
     if (!confirm('"' + name + '" 폴더를 삭제할까요?\n\n하위 폴더 포함 자료 ' + items.length + '개가 모든 매니저 화면에서 사라져요.' + (up.length ? '\n· 직접 올린 자료 ' + up.length + '개는 완전히 지워져요(되돌릴 수 없음).' : '') + (base.length ? '\n· 원래 들어 있던 자료 ' + base.length + '개는 숨겨지고, [되살리기]로 다시 보이게 할 수 있어요.' : ''))) return;
-    const btn = box.querySelector('[data-fd-go]'); btn.disabled = true;
+    btn.disabled = true;
     let n = 0; const failed = [];
     const restoreKeys = [];
     try {
@@ -966,6 +982,12 @@ function installFolderDelete() {
       queue();
     } catch { status('되살리지 못했어요. 다시 해 주세요.'); btn.disabled = false; }
   }
+  shared.db.collection('edits').onSnapshot(snap => {
+    const doc = snap.docs.find(item => item.id === KEY);
+    try { const c = JSON.parse((doc && doc.data().text) || '{}'); conf = { hiddenFolders: c.hiddenFolders || [], restore: c.restore || {} }; } catch {}
+    queue();
+  });
+  queue();
 }
 
 // 매니저 관리(관리자): 등록된 매니저 확인(직급·소속), 추가(입사), 정보 수정, 관리자 지정·해제, 비밀번호 초기화, 삭제(퇴사).
