@@ -1198,9 +1198,14 @@ function installPreviewNav() {
     + '#preview .ga-nav-count{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:5;padding:3px 10px;border-radius:999px;background:rgba(38,36,44,.6);color:#fff;font-size:13px;font-weight:700;pointer-events:none}';
   document.head.append(css);
   const wrap = dialog.querySelector('.pen-wrap') || dialog.querySelector('#large').parentElement;
-  const mk = (cls, text, label) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'ga-nav ' + cls; b.textContent = text; b.setAttribute('aria-label', label); b.title = label; wrap.append(b); return b; };
+  const mk = (cls, text, label) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'ga-nav ' + cls; b.textContent = text; b.setAttribute('aria-label', label); b.title = label; dialog.append(b); return b; };
   const prev = mk('ga-nav-prev', '‹', '이전 이미지'), next = mk('ga-nav-next', '›', '다음 이미지');
-  const count = document.createElement('span'); count.className = 'ga-nav-count'; wrap.append(count);
+  const count = document.createElement('span'); count.className = 'ga-nav-count'; dialog.append(count);
+  // 넘길 때 창 크기가 들쭉날쭉하지 않게: 미리보기 창 높이를 화면에 고정하고, 이미지는 그 안 가운데에 맞춰요. 화살표도 창 양옆에 고정.
+  document.head.append(Object.assign(document.createElement('style'), { textContent:
+    '#preview[open]:not(.zoom-full){display:flex;flex-direction:column;height:94vh}'
+    + '#preview[open]:not(.zoom-full) > .pen-wrap{margin:auto!important;flex:0 0 auto}'
+    + '#preview .ga-nav-count{top:12px;bottom:auto}' }));
   const large = dialog.querySelector('#large');
   // 한 화면 맞춤: 위치 줄·버튼 줄 높이를 뺀 나머지 높이를 이미지 최대 높이로 써요.
   function fit() {
@@ -1208,9 +1213,15 @@ function installPreviewNav() {
     if (dialog.classList.contains('zoom-full')) { large.style.maxHeight = 'none'; return; }
     if (large.style.maxWidth === 'none') large.style.maxWidth = '';
     const limit = Math.floor(window.innerHeight * 0.94);
-    const imgH = large.getBoundingClientRect().height;
-    const others = dialog.scrollHeight - imgH;
-    const h = Math.max(160, limit - others - 2);
+    const cs = getComputedStyle(dialog);
+    let others = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    for (const el of dialog.children) {
+      if (el === wrap || el.contains(wrap)) continue;
+      const st = getComputedStyle(el);
+      if (st.position === 'absolute' || st.position === 'fixed' || st.display === 'none') continue;
+      others += el.getBoundingClientRect().height + (parseFloat(st.marginTop) || 0) + (parseFloat(st.marginBottom) || 0);
+    }
+    const h = Math.max(160, limit - others - 4);
     if (large.style.maxHeight !== h + 'px') large.style.maxHeight = h + 'px';
     dialog.scrollTop = 0;
   }
