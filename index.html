@@ -1331,7 +1331,7 @@ function installDriverChecklist() {
 }
 
 // 폴더 삭제(관리자): [폴더 관리]에서 폴더를 골라 삭제. 직접 올린 자료는 지우고, 원래 들어 있던 자료는 모두에게 숨겨요.
-// 삭제한 폴더 목록은 서버 설정(b99997)에 저장되고, 원래 자료는 [되살리기]로 다시 보이게 할 수 있어요.
+// 삭제한 폴더 목록은 서버 설정(b99997)에 저장돼요. 삭제는 영구 삭제예요([되살리기] 없음).
 function installFolderDelete() {
   const KEY = 'b99997';
   let conf = { hiddenFolders: [], restore: {}, names: {} };
@@ -1437,20 +1437,9 @@ function installFolderDelete() {
       box.innerHTML = '<small data-fd-status style="color:#1652d9;font-weight:700"></small><div data-fd-list></div>';
       listBox.after(box);
     }
+    // 삭제한 폴더 [되살리기] 목록은 없앴어요(삭제는 영구 삭제).
     const list = box.querySelector('[data-fd-list]');
-    const lsig = conf.hiddenFolders.join('|');
-    if (list.dataset.sig !== lsig) {
-      list.dataset.sig = lsig;
-      list.replaceChildren(...conf.hiddenFolders.map(v => {
-        const row = document.createElement('div');
-        row.style.cssText = 'display:flex;gap:8px;align-items:center;justify-content:space-between;border-top:1px solid #f3ebee;padding-top:6px';
-        const label = document.createElement('span'); label.textContent = '삭제한 폴더: ' + (display(v) || v);
-        const again = document.createElement('button'); again.type = 'button'; again.className = 'action'; again.textContent = '되살리기';
-        again.onclick = () => restore(v, again);
-        row.append(label, again);
-        return row;
-      }));
-    }
+    if (list && list.childElementCount) list.replaceChildren();
   }
   const status = text => { const s = box?.querySelector('[data-fd-status]'); if (s) s.textContent = text; };
   async function run(value, btn) {
@@ -1458,7 +1447,7 @@ function installFolderDelete() {
     const name = display(value);
     const items = allItems().filter(item => under(item.category, value) && !item.hidden);
     const up = items.filter(item => item.uploaded), base = items.filter(item => !item.uploaded);
-    if (!confirm('"' + name + '" 폴더를 삭제할까요?\n\n하위 폴더 포함 자료 ' + items.length + '개가 모든 매니저 화면에서 사라져요.' + (up.length ? '\n· 직접 올린 자료 ' + up.length + '개는 완전히 지워져요(되돌릴 수 없음).' : '') + (base.length ? '\n· 원래 들어 있던 자료 ' + base.length + '개는 숨겨지고, [되살리기]로 다시 보이게 할 수 있어요.' : ''))) return;
+    if (!confirm('"' + name + '" 폴더를 삭제할까요?\n\n하위 폴더 포함 자료 ' + items.length + '개가 모든 매니저 화면에서 사라져요.' + (up.length ? '\n· 직접 올린 자료 ' + up.length + '개는 완전히 지워져요(되돌릴 수 없음).' : '') + (base.length ? '\n· 원래 들어 있던 자료 ' + base.length + '개도 모두 사라지고 되돌릴 수 없어요.' : ''))) return;
     btn.disabled = true;
     let n = 0; const failed = [];
     const restoreKeys = [];
@@ -1482,7 +1471,7 @@ function installFolderDelete() {
         if (extra.length !== (folders.extra || []).length) await api({ a: 'folders', order: (folders.order || []).filter(v => !under(v, value)), extra, t: tok() });
       } catch {}
       conf.hiddenFolders = [...new Set([...conf.hiddenFolders.filter(v => !under(v, value)), value])];
-      conf.restore[value] = [...new Set([...(conf.restore[value] || []), ...restoreKeys])];
+      conf.restore = {};
       const r = await saveConf();
       if (!r.ok) throw new Error(r.err || 'save');
       status('"' + name + '" 폴더를 삭제했어요.' + (failed.length ? ' (처리 못 한 자료 ' + failed.length + '개: ' + failed.slice(0, 3).join(', ') + ')' : ''));
@@ -1537,7 +1526,12 @@ function installFolderDelete() {
   }
   shared.db.collection('edits').onSnapshot(snap => {
     const doc = snap.docs.find(item => item.id === KEY);
-    try { const c = JSON.parse((doc && doc.data().text) || '{}'); conf = { hiddenFolders: c.hiddenFolders || [], restore: c.restore || {}, names: c.names || {} }; } catch {}
+    try {
+      const c = JSON.parse((doc && doc.data().text) || '{}');
+      conf = { hiddenFolders: c.hiddenFolders || [], restore: {}, names: c.names || {} };
+      // 예전 [되살리기]용 기록이 남아 있으면 관리자 화면에서 한 번 정리해요.
+      if (c.restore && Object.keys(c.restore).length && document.body.classList.contains('ga-admin') && !window.__gaRestoreCleaned) { window.__gaRestoreCleaned = true; saveConf().catch(() => {}); }
+    } catch {}
     queue();
   });
   queue();
