@@ -881,7 +881,7 @@ function installBulkDelete() {
 // 폴더에 PDF를 올리면 탭에 추가되고, 폴더에서 삭제(또는 폴더 삭제)되면 탭에서도 빠져요.
 // 폴더에 한 번도 없던 기본 문서(인수가이드 2611 등)는 그대로 탭에 남아요.
 // PDF 문서 탭 삭제(관리자): 고른 PDF 문서를 모두에게서 숨겨요. 서버 설정(b99996)에 숨긴 문서 목록을 두고,
-// 관리자는 [삭제한 PDF] 목록에서 [되살리기]로 다시 보이게 할 수 있어요.
+// 삭제는 영구예요([되살리기] 없음).
 function installPdfDocDelete() {
   const box = document.getElementById('documentSearch');
   const sel = document.getElementById('documentChoice');
@@ -970,7 +970,7 @@ function installPdfDocDelete() {
         const first = [...sel.options].findIndex((_, i) => !isHidden(i));
         if (first >= 0) { sel.value = String(first); sel.dispatchEvent(new Event('change')); }
       }
-      const rows = docs.map((_, i) => i).filter(i => hidden.includes(fileOf(i)));
+      const rows = []; // [삭제한 PDF] 되살리기 목록은 없앴어요(삭제는 영구).
       const sig = rows.join(',');
       if (trash.dataset.sig !== sig) {
         trash.dataset.sig = sig;
@@ -1001,7 +1001,7 @@ function installPdfDocDelete() {
     if (!document.body.classList.contains('ga-admin')) return;
     const i = Number(sel.value), file = fileOf(i);
     if (!file || isHidden(i)) return;
-    if (!confirm('"' + titleOf(i) + '" PDF를 삭제할까요?\n\nPDF 문서 탭과 검색 결과에서 모든 매니저에게 안 보이게 돼요.\n(관리자는 [삭제한 PDF]에서 되살릴 수 있어요)')) return;
+    if (!confirm('"' + titleOf(i) + '" PDF를 삭제할까요?\n\nPDF 문서 탭과 검색 결과에서 모든 매니저에게 안 보이게 돼요.\n되돌릴 수 없어요.')) return;
     update([...new Set([...hidden, file])], '"' + titleOf(i) + '" PDF를 삭제했어요.', del);
   };
   function restore(i, btn) {
