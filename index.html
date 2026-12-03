@@ -331,7 +331,8 @@ const shared = (() => {
     async delete() {},
   };
   // 새 폴더를 서버 폴더 목록에 바로 저장합니다(상위: parent 없음, 하위: parent 아래).
-  async function addFolder(parentValue, rawName) {
+  // 새 폴더는 순서 목록 맨 끝이 아니라, 상위 폴더(또는 같은 묶음의 마지막 폴더) 바로 뒤에 넣어요. 그래야 폴더 관리 목록이 왼쪽 폴더와 같은 순서로 보여요.
+  async function addFolder(parentValue, rawName, afterValues) {
     const name = String(rawName || '').replace(/\//g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!name) throw err_('invalid_argument');
     if (parentValue && !String(parentValue).startsWith('f:')) throw err_('parent_not_folder');
@@ -340,7 +341,12 @@ const shared = (() => {
     const folders = state?.folders || {order: [], extra: []};
     const extra = (folders.extra || []).slice(), order = (folders.order || []).slice();
     if (!extra.some(item => item.value === value)) extra.push(parentValue ? {value, name, parent: parentValue} : {value, name});
-    if (order.length && !order.includes(value)) order.push(value);
+    if (order.length && !order.includes(value)) {
+      const anchors = (afterValues && afterValues.length ? afterValues : (parentValue ? [parentValue] : [])).filter(Boolean);
+      let at = -1;
+      order.forEach((v, i) => { if (anchors.some(a => v === a || String(v).startsWith(a + '/'))) at = i; });
+      if (at >= 0) order.splice(at + 1, 0, value); else order.push(value);
+    }
     await call({a: 'folders', order, extra});
     await refresh();
     return value;
@@ -2509,7 +2515,8 @@ function groupCoverageFolders() {
         if (!plan) { where.textContent = '이 묶음 바로 아래에는 만들 수 없어요. 묶음 안의 폴더를 골라 주세요.'; return; }
         where.textContent = '폴더를 만드는 중…';
         try {
-          const made = await shared.addFolder('', plan.raw);
+          const groupUpper = list.find(item => item.key === 'group:' + value.slice(GROUP.length));
+          const made = await shared.addFolder('', plan.raw, groupUpper ? groupUpper.members.map(m => m.value) : []);
           if (plan.rename && window.__gaSetFolderName) await window.__gaSetFolderName(made, name);
           nameInput.value = '';
           where.textContent = '폴더를 만들었어요.';
