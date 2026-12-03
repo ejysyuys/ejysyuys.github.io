@@ -162,7 +162,11 @@ async function boot(raw, name, admin) {
     document.head.append(prepCss);
     const prep = document.createElement('div'); prep.id = 'gaPrep'; prep.textContent = '자료를 정리하는 중…';
     document.body.append(prep); document.body.classList.add('ga-prep');
-    const reveal = () => { requestAnimationFrame(() => requestAnimationFrame(() => { document.body.classList.remove('ga-prep'); prep.remove(); })); };
+    const reveal = () => {
+      // 폴더 개수도 삭제·숨김이 반영된 숫자로 다시 그린 뒤 보여 줘요.
+      try { window.__drawFolders && window.__drawFolders(); } catch {}
+      requestAnimationFrame(() => requestAnimationFrame(() => { try { window.__drawFolders && window.__drawFolders(); } catch {} document.body.classList.remove('ga-prep'); prep.remove(); }));
+    };
     window.addEventListener('ga-edits', reveal, {once: true});
     setTimeout(reveal, 8000);
   }
