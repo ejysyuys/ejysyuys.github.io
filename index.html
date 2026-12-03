@@ -1076,9 +1076,11 @@ function installPageGrid() {
   tabBtn.type = 'button'; tabBtn.className = 'action ga-grid-btn'; tabBtn.id = 'gaGridBtn'; tabBtn.textContent = '여러 쪽 보기';
   tabBtn.title = '모든 쪽을 작은 그림으로 한 번에 봐요';
   (orig || pdfPage).before(tabBtn);
-  let tabGrid = null;
-  function closeTabGrid() { drop(tabGrid); tabGrid = null; stage.style.display = ''; tabBtn.classList.remove('on'); tabBtn.textContent = '여러 쪽 보기'; }
+  let tabGrid = null, ticket = 0;
+  const clearGrids = () => { box.querySelectorAll('.ga-grid, .ga-grid-wait').forEach(el => { try { el.__io && el.__io.disconnect(); } catch {} el.remove(); }); };
+  function closeTabGrid() { ticket++; clearGrids(); tabGrid = null; stage.style.display = ''; tabBtn.classList.remove('on'); tabBtn.textContent = '여러 쪽 보기'; }
   async function openTabGrid() {
+    const my = ++ticket;
     const docs = g('guideDocuments') || [];
     const doc = docs[Number(sel.value)];
     if (!doc) return;
@@ -1086,14 +1088,14 @@ function installPageGrid() {
     const url = doc.filename + '.pdf';
     tabBtn.classList.add('on'); tabBtn.textContent = '한 쪽씩 보기';
     stage.style.display = 'none';
-    drop(tabGrid);
-    const holder = document.createElement('p'); holder.textContent = '쪽 목록을 불러오는 중…';
+    clearGrids(); tabGrid = null;
+    const holder = document.createElement('p'); holder.className = 'ga-grid-wait'; holder.textContent = '쪽 목록을 불러오는 중…';
     stage.after(holder);
     try {
       if (doc.live !== false) { const canvas = document.createElement('canvas'); const r = await window.__pdfThumbPage(url, canvas, 1); total = r.total || total; }
     } catch {}
     holder.remove();
-    if (!tabBtn.classList.contains('on')) return;
+    if (my !== ticket || !tabBtn.classList.contains('on')) return;
     const draw = async (n, card) => {
       const canvas = card.querySelector('canvas');
       if (doc.live === false) { const img = document.createElement('img'); img.src = g('pageImage')(doc, n); img.alt = n + '쪽'; canvas.replaceWith(img); return; }
@@ -1913,6 +1915,24 @@ function installIssueEditor() {
     if (!shown.length) list.textContent = '찾는 자료가 없어요.';
     picker.querySelector('[data-gip-note]').textContent = items.length > shown.length ? '앞의 200개만 보여요. 검색어로 좁혀 주세요.' : '';
   }
+  // 이름 비교용: 띄어쓰기·기호를 빼고 Ⅱ/(II)/2 를 같은 것으로 봐요.
+  const normName = text => String(text || '').toLowerCase()
+    .replace(/\(\s*ii\s*\)|ⅱ/g, '2').replace(/\(\s*i\s*\)|ⅰ/g, '1').replace(/\(\s*iii\s*\)|ⅲ/g, '3')
+    .replace(/[\s·.,_\-()[\]★▶]/g, '');
+  function folderButtonFor(title) {
+    const want = normName(title);
+    if (want.length < 2) return null;
+    const rows = [...document.querySelectorAll('#folderPanel button.folder-row')].filter(b => b.style.display !== 'none');
+    return rows.find(b => normName(b.querySelector('.folder-name')?.textContent || b.title) === want) || null;
+  }
+  function openFolderButton(target) {
+    const q = document.querySelector('#query') || document.querySelector('input[type=search]');
+    if (q && q.value) { q.value = ''; q.dispatchEvent(new Event('input', { bubbles: true })); }
+    const group = target.closest('details');
+    if (group && !group.open) group.open = true;
+    target.click();
+    setTimeout(() => { (document.getElementById('grid') || target).scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 150);
+  }
   const watcher = new MutationObserver(() => render());
   function render() {
     watcher.disconnect();
@@ -1924,6 +1944,16 @@ function installIssueEditor() {
       for (const button of base) {
         const title = titleOf(button);
         baseTitles.add(title);
+        // 바로가기 이름과 같은 폴더가 있으면, 검색 대신 그 폴더(최신 자료)를 바로 열어요. 예: 순통치(II) → 순통치Ⅱ 폴더
+        if (!button.dataset.gaFolderJump) {
+          button.dataset.gaFolderJump = '1';
+          button.addEventListener('click', event => {
+            const target = folderButtonFor(titleOf(button));
+            if (!target) return;
+            event.preventDefault(); event.stopImmediatePropagation();
+            openFolderButton(target);
+          }, true);
+        }
         button.style.display = hiddenTitles.includes(title) ? 'none' : '';
         const match = flagged.find(item => item.title === title);
         button.querySelector('.ga-issue-x')?.remove();
