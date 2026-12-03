@@ -122,8 +122,19 @@ try { prefetchApp(); } catch {}
 let swPromise = null;
 const readySWOnce = () => { if (!swPromise) { swPromise = readySW(); swPromise.catch(() => { swPromise = null; }); } return swPromise; };
 try { readySWOnce().catch(() => {}); } catch {}
+// 빠른 열기(로그인 유지한 기기만): 복호화 열쇠를 이 기기에 기억해 두고, 다음 접속 때 로그인 확인을 기다리지 않고 바로 열어요.
+// 로그인 확인은 뒤에서 이어서 하고, 계정이 막혔거나 만료됐으면 바로 로그아웃시켜요.
+const QK = 'gaQk', QA = 'gaQa';
+function saveQuickKey(raw, admin) {
+  try {
+    if (!localStorage.getItem('cgt')) { localStorage.removeItem(QK); localStorage.removeItem(QA); return; }
+    let bin = ''; for (const b of raw) bin += String.fromCharCode(b);
+    localStorage.setItem(QK, btoa(bin)); localStorage.setItem(QA, admin ? '1' : '0');
+  } catch {}
+}
+function clearQuickKey() { try { localStorage.removeItem(QK); localStorage.removeItem(QA); } catch {} }
 async function boot(raw, name, admin) {
-  if (booted) return; RAW = raw; userName = name || ''; isAdmin = !!admin; shared.refresh();
+  if (booted) return; RAW = raw; userName = name || ''; isAdmin = !!admin; saveQuickKey(raw, admin); shared.refresh();
   show(''); $('#loading').hidden = false;
   const appBytes = prefetchApp();
   try { await readySWOnce(); await sendKey(); }
@@ -2911,6 +2922,7 @@ function userBar() {
 async function logout() {
   for (const st of [sessionStorage, localStorage]) { st.removeItem('cgt'); st.removeItem('cgk'); st.removeItem('cgn'); }
   try { localStorage.removeItem('gaStateCache'); } catch {}
+  clearQuickKey();
   RAW = null; try { await toSW({type: 'forget'}); } catch {}
   location.reload();
 }
@@ -2946,7 +2958,18 @@ $('#change').onsubmit = async e => {
 };
 for (const a of document.querySelectorAll('form .back')) a.onclick = e => { e.preventDefault(); pending = null; show('login'); };
 { const st = sessionStorage.getItem('cgt') ? sessionStorage : localStorage; const t = st.getItem('cgt');
-  if (t) { show(''); $('#loading').hidden = false;
-    api({a: 'session', t}).then(r => { if (r.ok) return boot(b64(r.k), r.name || st.getItem('cgn'), r.admin); st.removeItem('cgt'); st.removeItem('cgn'); try { localStorage.removeItem('gaStateCache'); } catch {} $('#loading').hidden = true; show('login'); if (r.err === 'expired') $('#err').textContent = ERR.expired; })
+  const quick = t && st === localStorage ? localStorage.getItem(QK) : null;
+  if (t && quick) {
+    // 빠른 열기: 기억한 열쇠로 바로 열고, 로그인 확인은 뒤에서
+    show(''); $('#loading').hidden = false;
+    const quickAdmin = localStorage.getItem(QA) === '1';
+    boot(b64(quick), st.getItem('cgn') || '', quickAdmin).catch(() => {});
+    api({a: 'session', t}).then(r => {
+      if (!r.ok) { logout(); return; }
+      if (r.k && r.k !== quick) { saveQuickKey(b64(r.k), r.admin); location.reload(); return; }
+      if (typeof r.admin === 'boolean' && r.admin !== quickAdmin) { try { localStorage.setItem(QA, r.admin ? '1' : '0'); } catch {} isAdmin = r.admin; document.body?.classList.toggle('ga-admin', isAdmin); }
+    }).catch(() => {});
+  } else if (t) { show(''); $('#loading').hidden = false;
+    api({a: 'session', t}).then(r => { if (r.ok) return boot(b64(r.k), r.name || st.getItem('cgn'), r.admin); st.removeItem('cgt'); st.removeItem('cgn'); try { localStorage.removeItem('gaStateCache'); } catch {} clearQuickKey(); $('#loading').hidden = true; show('login'); if (r.err === 'expired') $('#err').textContent = ERR.expired; })
       .catch(() => { $('#loading').hidden = true; show('login'); $('#err').textContent = '서버에 연결하지 못했어요. 잠시 후 다시 해 주세요.'; }); } }
 </script></body></html>
