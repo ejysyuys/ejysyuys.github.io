@@ -118,7 +118,8 @@ self.addEventListener('fetch', e => {
   if (u.origin !== self.location.origin || e.request.method !== 'GET') return;
   const scope = new URL(self.registration.scope).pathname;
   if (!u.pathname.startsWith(scope)) return;
-  const path = decodeURIComponent(u.pathname.slice(scope.length));
+  // PDF 문서 탭은 '주소.pdf'로 열어요: _blob/<id>.pdf 도 _blob/<id> 로 받아요.
+  const path = decodeURIComponent(u.pathname.slice(scope.length)).replace(/^(_blob\/[^/.]+)\.pdf$/i, '$1');
   if (!VIRTUAL.test(path)) return;
   e.respondWith((async () => {
     if (!(await needKey())) return new Response('로그인이 필요해요.', {status: 401, headers: {'Content-Type': 'text/plain; charset=utf-8'}});

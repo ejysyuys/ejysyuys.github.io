@@ -248,8 +248,18 @@ const shared = (() => {
   const editsSnap = () => ({metadata: {fromCache: false}, docs: Object.entries(state?.edits || {}).map(([k, v]) => ({id: k, data: () => v}))});
   const foldersSnap = () => ({exists: true, data: () => state?.folders || {order: [], extra: []}});
   function emit() { if (!state) return; for (const f of L.items) try { f(itemsSnap()); } catch {} for (const f of L.edits) try { f(editsSnap()); } catch {} for (const f of L.folders) try { f(foldersSnap()); } catch {} }
+  // 서버가 잠깐 바쁘면(동시 요청 한도 등) 몇 번 더 시도해요. 실패한 채로 두면 삭제·숨김이 화면에 반영되지 않아요.
   function refresh() {
-    loading = (async () => { try { const r = await api({a: 'state', t: savedToken()}); if (r.ok) { state = r.state; if (typeof r.admin === 'boolean') { isAdmin = r.admin; document.body?.classList.toggle('ga-admin', isAdmin); } emit(); } } catch {} })();
+    loading = (async () => {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+          const r = await api({a: 'state', t: savedToken()});
+          if (r.ok) { state = r.state; if (typeof r.admin === 'boolean') { isAdmin = r.admin; document.body?.classList.toggle('ga-admin', isAdmin); } emit(); return; }
+          if (r.err === 'expired' || r.err === 'forbidden' || r.err === 'auth') return;
+        } catch {}
+        await new Promise(res => setTimeout(res, 1500 * (attempt + 1)));
+      }
+    })();
     return loading;
   }
   const listen = (set, snap) => (cb) => { set.add(cb); if (state) queueMicrotask(() => cb(snap())); else if (!loading) refresh(); return () => set.delete(cb); };
@@ -753,6 +763,9 @@ function installBulkDelete() {
   };
 }
 
+// PDF 문서 탭 ↔ 자료 폴더 연동: 자료 폴더에 있는 PDF가 PDF 문서 탭에 보여요.
+// 폴더에 PDF를 올리면 탭에 추가되고, 폴더에서 삭제(또는 폴더 삭제)되면 탭에서도 빠져요.
+// 폴더에 한 번도 없던 기본 문서(인수가이드 2611 등)는 그대로 탭에 남아요.
 // PDF 문서 탭 삭제(관리자): 고른 PDF 문서를 모두에게서 숨겨요. 서버 설정(b99996)에 숨긴 문서 목록을 두고,
 // 관리자는 [삭제한 PDF] 목록에서 [되살리기]로 다시 보이게 할 수 있어요.
 function installPdfDocDelete() {
@@ -778,12 +791,60 @@ function installPdfDocDelete() {
   const say = text => { try { (0, eval)('message')(text); } catch { alert(text); } };
   const fileOf = i => docs[i] && docs[i].filename;
   const titleOf = i => (sel.options[i] && sel.options[i].textContent) || String(fileOf(i) || '').replace('docs/', '');
-  const isHidden = i => hidden.includes(fileOf(i));
+  // 자료 폴더의 PDF → 탭 문서(filename = 주소에서 .pdf를 뺀 값, 예: docs/news-2611, _blob/u1234…)
+  const g = name => { try { return (0, eval)(name); } catch { return undefined; } };
+  const fileFromUrl = url => { const m = String(url || '').match(/^(?:\.?\/)?((?:docs|_blob)\/[^?#]+?)(?:\.pdf)?(?:[?#].*)?$/i); return m ? m[1] : ''; };
+  let linked = new Map(), everFolder = new Set();
+  function syncFolders() {
+    const data = g('data') || [];
+    const folderHidden = window.__gaFolderIsHidden || (() => false);
+    const nextLinked = new Map(), nextEver = new Set();
+    for (const item of data) {
+      if (!item || !item.pdf) continue;
+      const file = fileFromUrl(item.url);
+      if (!file) continue;
+      nextEver.add(file);
+      if (item.hidden || folderHidden(item.category)) continue;
+      if (!nextLinked.has(file)) nextLinked.set(file, item);
+    }
+    linked = nextLinked; everFolder = nextEver;
+    // 탭에 없던 PDF는 문서 목록에 추가해요(번호가 바뀌지 않게 뒤에 붙이고, 빠질 때는 숨겨요).
+    const texts = g('previewPageText');
+    for (const [file, item] of linked) {
+      if (docs.some(d => d.filename === file)) continue;
+      docs.push({ filename: file, pages: 1, live: true, gaFolder: true });
+      if (Array.isArray(texts)) { while (texts.length < docs.length - 1) texts.push([]); texts.push([]); }
+      sel.append(new Option(item.title || file.split('/').pop(), String(docs.length - 1)));
+      const list = box.querySelector('.pdf-doc-list');
+      if (list) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'pdf-doc'; b.textContent = item.title || file;
+        const index = String(docs.length - 1);
+        b.onclick = () => { sel.value = index; sel.dispatchEvent(new Event('change')); };
+        list.append(b);
+      }
+    }
+  }
+  const folderGone = i => { const d = docs[i]; if (!d) return true; if (d.gaFolder) return !linked.has(d.filename); return everFolder.has(d.filename) && !linked.has(d.filename); };
+  const isHidden = i => hidden.includes(fileOf(i)) || folderGone(i);
+  // 새로 붙인 PDF는 처음 열 때 쪽수를 읽어요.
+  sel.addEventListener('change', () => {
+    const i = Number(sel.value), d = docs[i];
+    if (!d || !d.gaFolder || d.gaPages) return;
+    const lib = window.pdfjsLib, livePdfs = g('livePdfs');
+    if (!lib || !(livePdfs instanceof Map)) return;
+    try { lib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; } catch {}
+    if (!livePdfs.has(d.filename)) livePdfs.set(d.filename, lib.getDocument({ url: d.filename + '.pdf' }).promise);
+    livePdfs.get(d.filename).then(pdf => {
+      d.pages = pdf.numPages; d.gaPages = true;
+      if (Number(sel.value) === i) { try { g('resetPdfPreview')(); } catch {} }
+    }).catch(() => { livePdfs.delete(d.filename); });
+  }, true);
   const save = list => api({ a: 'edit_set', key: KEY, meta: { title: 'PDF 문서 설정', category: '', sourceDate: '', text: JSON.stringify({ hiddenDocs: list }), issue: false, hidden: true }, t: savedToken() });
   let busy = false;
   function apply() {
     busy = true;
     try {
+      try { syncFolders(); } catch {}
       [...sel.options].forEach((o, i) => { const h = isHidden(i); if (o.hidden !== h) { o.hidden = h; o.disabled = h; } });
       box.querySelectorAll('.pdf-doc-list .pdf-doc').forEach((b, i) => { const h = isHidden(i); const want = h ? 'none' : ''; if (b.style.display !== want) b.style.display = want; });
       const hiddenTitles = docs.map((_, i) => i).filter(isHidden).map(titleOf);
@@ -795,7 +856,7 @@ function installPdfDocDelete() {
         const first = [...sel.options].findIndex((_, i) => !isHidden(i));
         if (first >= 0) { sel.value = String(first); sel.dispatchEvent(new Event('change')); }
       }
-      const rows = docs.map((_, i) => i).filter(isHidden);
+      const rows = docs.map((_, i) => i).filter(i => hidden.includes(fileOf(i)));
       const sig = rows.join(',');
       if (trash.dataset.sig !== sig) {
         trash.dataset.sig = sig;
@@ -1118,6 +1179,7 @@ function installFolderDelete() {
   const display = v => { try { return window.__gaFolderPath ? window.__gaFolderPath(v) : v; } catch { return v; } };
   const under = (value, folder) => value === folder || String(value || '').startsWith(folder + '/');
   const isHidden = value => !!value && conf.hiddenFolders.some(folder => under(value, folder));
+  window.__gaFolderIsHidden = isHidden;
   const allItems = () => { try { return (0, eval)('typeof data !== "undefined" ? data : []') || []; } catch { return []; } };
   const saveConf = () => api({ a: 'edit_set', key: KEY, meta: { title: '폴더 설정', category: '', sourceDate: '', text: JSON.stringify(conf), issue: false, hidden: true }, t: tok() });
   // 숨긴 폴더는 왼쪽 목록·업로드 분류·폴더 관리 선택지에서 빼요.
