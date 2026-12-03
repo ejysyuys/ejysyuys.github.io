@@ -717,6 +717,24 @@ function installBulkDelete() {
   sync();
   new MutationObserver(sync).observe(clear, { attributes: true, attributeFilter: ['disabled'] });
   const say = text => { try { (0, eval)('message')(text); } catch { alert(text); } };
+  // 서버가 잠깐 바쁘면 실패할 수 있어서, 한 자료당 최대 3번까지 다시 시도해요.
+  async function apiRetry(body) {
+    let last = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const ac = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ac ? setTimeout(() => ac.abort(), 30000) : 0;
+        try {
+          const res = await fetch(API, { method: 'POST', body: JSON.stringify(body), signal: ac ? ac.signal : undefined });
+          last = await res.json();
+        } finally { clearTimeout(timer); }
+        if (last && last.ok !== false) return last;
+        if (last && /expired|forbidden|auth/.test(String(last.err || ''))) return last;
+      } catch (e) { last = { ok: false, err: String(e && e.message || e) }; }
+      await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
+    }
+    return last || { ok: false };
+  }
   function picked() {
     const out = [], seen = new Set();
     const add = item => { if (item && typeof item === 'object' && !seen.has(item)) { seen.add(item); out.push(item); } };
@@ -779,8 +797,8 @@ function installBulkDelete() {
         try {
           const meta = { title: item.title, category: dest, sourceDate: item.sourceDate || '', text: item.text || '', issue: !!item.issue };
           const r = item.uploaded
-            ? await api({ a: 'item_upd', id: item.docId, meta: { ...meta, updatedAt: new Date().toISOString() }, t: savedToken() })
-            : await api({ a: 'edit_set', key: item.key, meta: { ...meta, hidden: !!item.hidden, updatedAt: new Date().toISOString() }, t: savedToken() });
+            ? await apiRetry({ a: 'item_upd', id: item.docId, meta: { ...meta, updatedAt: new Date().toISOString() }, t: savedToken() })
+            : await apiRetry({ a: 'edit_set', key: item.key, meta: { ...meta, hidden: !!item.hidden, updatedAt: new Date().toISOString() }, t: savedToken() });
           if (r && r.ok === false) failed.push(item.title); else item.category = dest;
         } catch { failed.push(item.title); }
       }
@@ -809,8 +827,8 @@ function installBulkDelete() {
         btn.textContent = '삭제 중… ' + (++n) + ' / ' + items.length;
         try {
           const r = item.uploaded
-            ? await api({ a: 'item_del', id: item.docId, t: savedToken() })
-            : await api({ a: 'edit_set', key: item.key, meta: { title: item.title, category: item.category, sourceDate: item.sourceDate || '', text: item.text || '', issue: !!item.issue, hidden: true }, t: savedToken() });
+            ? await apiRetry({ a: 'item_del', id: item.docId, t: savedToken() })
+            : await apiRetry({ a: 'edit_set', key: item.key, meta: { title: item.title, category: item.category, sourceDate: item.sourceDate || '', text: item.text || '', issue: !!item.issue, hidden: true }, t: savedToken() });
           if (r && r.ok === false) failed.push(item.title); else item.hidden = true;
         } catch { failed.push(item.title); }
       }
