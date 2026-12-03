@@ -208,6 +208,7 @@ async function boot(raw, name, admin) {
   installBulkDelete();
   installPdfDocDelete();
   installPageGrid();
+  installHideTermsTab();
   installDriverChecklist();
   installFolderDelete();
   installMtalkDownload();
@@ -1216,6 +1217,23 @@ function installPageGrid() {
     wrapped.__gaGrid = true;
     window.__openPdf = wrapped;
   }
+}
+
+// 왼쪽 위 [약관] 탭을 없애요(자료 폴더만 보여요).
+function installHideTermsTab() {
+  const hide = () => {
+    for (const b of document.querySelectorAll('.side-tab')) {
+      if (b.textContent.trim() !== '약관') continue;
+      if (b.getAttribute('aria-selected') === 'true') {
+        const folders = [...document.querySelectorAll('.side-tab')].find(x => x.textContent.trim() === '자료 폴더');
+        if (folders) folders.click();
+      }
+      if (b.style.display !== 'none') b.style.display = 'none';
+    }
+  };
+  hide();
+  const head = document.querySelector('#folderBox .side-tabs') || document.body;
+  new MutationObserver(hide).observe(head, { childList: true, subtree: true });
 }
 
 // 이미지 미리보기 좌우 화살표: 지금 목록에 보이는 이미지 순서대로 이전/다음 이미지를 봐요.
