@@ -750,8 +750,14 @@ function installBulkDelete() {
     if (!document.body.classList.contains('ga-admin')) return;
     moving = picked();
     if (!moving.length) { say('옮길 자료를 먼저 선택해 주세요.'); return; }
-    const source = document.getElementById('editCategory') || document.getElementById('category');
-    const opts = [...(source ? source.options : [])].filter(o => o.value && !o.hidden && !o.disabled);
+    // 폴더 목록: 왼쪽 폴더 순서대로, 화면에 보이는 이름(상위 › 하위)으로, 삭제한 폴더는 빼고
+    const vals = [];
+    const addVal = v => { if (v && !vals.includes(v)) vals.push(v); };
+    document.querySelectorAll('#folderPanel button.folder-row').forEach(b => { try { addVal(window.__gaFolderValueOf && window.__gaFolderValueOf(b)); } catch {} });
+    for (const id of ['category', 'editCategory', 'uploadCategory', 'fmParent']) [...(document.getElementById(id)?.options || [])].forEach(o => addVal(o.value));
+    const folderHidden = window.__gaFolderIsHidden || (() => false);
+    const label = v => { try { const p = window.__gaFolderPath && window.__gaFolderPath(v); if (p && p.length) return p.join(' › '); } catch {} return String(v).replace(/^f:/, '').replace(/\//g, ' › '); };
+    const opts = vals.filter(v => v !== '__top__' && !folderHidden(v)).map(v => ({ value: v, textContent: label(v) }));
     target.replaceChildren(...opts.map(o => new Option(o.textContent, o.value)));
     const same = moving.every(item => item.category === moving[0].category) ? moving[0].category : '';
     if (same && opts.some(o => o.value === same)) target.value = same;
@@ -760,7 +766,7 @@ function installBulkDelete() {
     dlg.showModal();
   };
   dlg.querySelector('[data-mv-go]').onclick = async () => {
-    const dest = target.value, destName = target.selectedOptions[0]?.textContent.replace(/^[\s\u00a0└]+/, '') || '';
+    const dest = target.value, destName = target.selectedOptions[0]?.textContent || '';
     if (!dest) return;
     const items = moving.filter(item => item.category !== dest);
     if (!items.length) { dlg.close(); say('이미 그 폴더에 있어요.'); return; }
