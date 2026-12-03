@@ -192,6 +192,10 @@ async function boot(raw, name, admin) {
 const err_ = (code) => Object.assign(Error(code), {code});
 const shared = (() => {
   let state = null, loading = null;
+  // 마지막으로 받은 서버 목록(삭제·숨김·폴더 정보)을 이 기기에 기억해 두고, 접속하자마자 먼저 적용해요.
+  // 그래야 삭제한 자료가 잠깐 보였다 사라지거나, 파일 개수가 700 → 424처럼 바뀌어 보이지 않아요. (최신 목록은 곧바로 서버에서 다시 받아요)
+  const CACHE = 'gaStateCache';
+  try { if (savedToken()) { const cached = JSON.parse(localStorage.getItem(CACHE) || 'null'); if (cached && cached.edits) state = cached; } } catch {}
   const L = {items: new Set(), edits: new Set(), folders: new Set()};
   const pendingParts = new Map();
   // 빠른 업로드: 동시에 최대 3개, 목록 새로고침은 끝날 때 한 번에.
@@ -255,7 +259,7 @@ const shared = (() => {
       for (let attempt = 0; attempt < 6; attempt++) {
         try {
           const r = await api({a: 'state', t: savedToken()});
-          if (r.ok) { state = r.state; if (typeof r.admin === 'boolean') { isAdmin = r.admin; document.body?.classList.toggle('ga-admin', isAdmin); } emit(); return; }
+          if (r.ok) { state = r.state; try { localStorage.setItem(CACHE, JSON.stringify(r.state)); } catch {} if (typeof r.admin === 'boolean') { isAdmin = r.admin; document.body?.classList.toggle('ga-admin', isAdmin); } emit(); return; }
           if (r.err === 'expired' || r.err === 'forbidden' || r.err === 'auth') return;
         } catch {}
         await new Promise(res => setTimeout(res, 1500 * (attempt + 1)));
@@ -2857,6 +2861,7 @@ function userBar() {
 }
 async function logout() {
   for (const st of [sessionStorage, localStorage]) { st.removeItem('cgt'); st.removeItem('cgk'); st.removeItem('cgn'); }
+  try { localStorage.removeItem('gaStateCache'); } catch {}
   RAW = null; try { await toSW({type: 'forget'}); } catch {}
   location.reload();
 }
@@ -2893,6 +2898,6 @@ $('#change').onsubmit = async e => {
 for (const a of document.querySelectorAll('form .back')) a.onclick = e => { e.preventDefault(); pending = null; show('login'); };
 { const st = sessionStorage.getItem('cgt') ? sessionStorage : localStorage; const t = st.getItem('cgt');
   if (t) { show(''); $('#loading').hidden = false;
-    api({a: 'session', t}).then(r => { if (r.ok) return boot(b64(r.k), r.name || st.getItem('cgn'), r.admin); st.removeItem('cgt'); st.removeItem('cgn'); $('#loading').hidden = true; show('login'); if (r.err === 'expired') $('#err').textContent = ERR.expired; })
+    api({a: 'session', t}).then(r => { if (r.ok) return boot(b64(r.k), r.name || st.getItem('cgn'), r.admin); st.removeItem('cgt'); st.removeItem('cgn'); try { localStorage.removeItem('gaStateCache'); } catch {} $('#loading').hidden = true; show('login'); if (r.err === 'expired') $('#err').textContent = ERR.expired; })
       .catch(() => { $('#loading').hidden = true; show('login'); $('#err').textContent = '서버에 연결하지 못했어요. 잠시 후 다시 해 주세요.'; }); } }
 </script></body></html>
