@@ -186,7 +186,8 @@ async function boot(raw, name, admin) {
     const reveal = () => {
       // 폴더 개수도 삭제·숨김이 반영된 숫자로 다시 그린 뒤 보여 줘요.
       try { window.__drawFolders && window.__drawFolders(); } catch {}
-      requestAnimationFrame(() => requestAnimationFrame(() => { try { window.__drawFolders && window.__drawFolders(); } catch {} document.body.classList.remove('ga-prep'); prep.remove(); }));
+      // 백그라운드 탭에서도 멈추지 않게 타이머로 보여 줘요.
+      setTimeout(() => { try { window.__drawFolders && window.__drawFolders(); } catch {} document.body.classList.remove('ga-prep'); prep.remove(); }, 60);
     };
     window.addEventListener('ga-edits', reveal, {once: true});
     setTimeout(reveal, 8000);
