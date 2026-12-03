@@ -730,6 +730,63 @@ function installBulkDelete() {
     }
     return out.filter(item => !item.video && (item.uploaded || /^b\d{1,5}$/.test(item.key)));
   }
+  // 선택 이동(관리자): 체크한 자료를 고른 폴더로 한 번에 옮겨요.
+  const moveBtn = document.createElement('button');
+  moveBtn.type = 'button'; moveBtn.className = 'action'; moveBtn.id = 'gaBulkMove'; moveBtn.textContent = '선택 이동'; moveBtn.title = '체크한 자료를 다른 폴더로 옮겨요 (관리자)';
+  btn.before(moveBtn);
+  css.textContent += '#gaBulkMove{display:none;border-color:#1652d9!important;color:#1652d9!important}body.ga-admin #gaBulkMove{display:inline-flex}#gaBulkMove:disabled{opacity:.45}'
+    + '#gaMoveDialog{width:min(92vw,480px)}#gaMoveDialog h2{font-size:20px;margin:0 0 10px}#gaMoveDialog select{width:100%;font:inherit;padding:10px 12px;border:1px solid #a49ba2;border-radius:8px;margin-top:6px;background:#fff}#gaMoveDialog p{margin:6px 0;color:#5d5259}';
+  const moveSync = () => { if (!moveBtn.dataset.busy) moveBtn.disabled = clear.disabled; };
+  moveSync();
+  new MutationObserver(moveSync).observe(clear, { attributes: true, attributeFilter: ['disabled'] });
+  const dlg = document.createElement('dialog'); dlg.id = 'gaMoveDialog';
+  dlg.innerHTML = '<h2>선택한 자료 옮기기</h2><p data-mv-info></p><label for="gaMoveTarget"><b>옮길 폴더</b></label><select id="gaMoveTarget"></select><p data-mv-status></p><div class="actions"><button type="button" class="action primary" data-mv-go>옮기기</button><button type="button" class="action" data-mv-cancel>취소</button></div>';
+  document.body.append(dlg);
+  const target = dlg.querySelector('#gaMoveTarget');
+  dlg.querySelector('[data-mv-cancel]').onclick = () => dlg.close();
+  let moving = [];
+  moveBtn.onclick = event => {
+    event.preventDefault(); event.stopPropagation();
+    if (!document.body.classList.contains('ga-admin')) return;
+    moving = picked();
+    if (!moving.length) { say('옮길 자료를 먼저 선택해 주세요.'); return; }
+    const source = document.getElementById('editCategory') || document.getElementById('category');
+    const opts = [...(source ? source.options : [])].filter(o => o.value && !o.hidden && !o.disabled);
+    target.replaceChildren(...opts.map(o => new Option(o.textContent, o.value)));
+    const same = moving.every(item => item.category === moving[0].category) ? moving[0].category : '';
+    if (same && opts.some(o => o.value === same)) target.value = same;
+    dlg.querySelector('[data-mv-info]').textContent = '선택한 자료 ' + moving.length + '개를 아래 폴더로 옮겨요.';
+    dlg.querySelector('[data-mv-status]').textContent = '';
+    dlg.showModal();
+  };
+  dlg.querySelector('[data-mv-go]').onclick = async () => {
+    const dest = target.value, destName = target.selectedOptions[0]?.textContent.replace(/^[\s\u00a0└]+/, '') || '';
+    if (!dest) return;
+    const items = moving.filter(item => item.category !== dest);
+    if (!items.length) { dlg.close(); say('이미 그 폴더에 있어요.'); return; }
+    const go = dlg.querySelector('[data-mv-go]'), status = dlg.querySelector('[data-mv-status]');
+    go.disabled = true; moveBtn.dataset.busy = '1'; moveBtn.disabled = true;
+    const failed = []; let n = 0;
+    try {
+      for (const item of items) {
+        status.textContent = '옮기는 중… ' + (++n) + ' / ' + items.length;
+        try {
+          const meta = { title: item.title, category: dest, sourceDate: item.sourceDate || '', text: item.text || '', issue: !!item.issue };
+          const r = item.uploaded
+            ? await api({ a: 'item_upd', id: item.docId, meta: { ...meta, updatedAt: new Date().toISOString() }, t: savedToken() })
+            : await api({ a: 'edit_set', key: item.key, meta: { ...meta, hidden: !!item.hidden, updatedAt: new Date().toISOString() }, t: savedToken() });
+          if (r && r.ok === false) failed.push(item.title); else item.category = dest;
+        } catch { failed.push(item.title); }
+      }
+      dlg.close();
+      try { document.getElementById('clearSelection')?.click(); } catch {}
+      try { await shared.refresh(); } catch {}
+      try { (0, eval)('render')?.(); } catch {}
+      const done = items.length - failed.length;
+      if (failed.length) alert(done + '개를 "' + destName + '"(으)로 옮겼어요.\n옮기지 못한 자료 ' + failed.length + '개: ' + failed.slice(0, 10).join(', ') + (failed.length > 10 ? ' 외' : '') + '\n다시 로그인한 뒤 해 주세요.');
+      else say(done + '개를 "' + destName + '"(으)로 옮겼어요.');
+    } finally { go.disabled = false; delete moveBtn.dataset.busy; moveSync(); }
+  };
   btn.onclick = async event => {
     event.preventDefault(); event.stopPropagation();
     if (!document.body.classList.contains('ga-admin')) return;
@@ -927,6 +984,7 @@ function installPreviewNav() {
   function fit() {
     if (!dialog.open) return;
     if (dialog.classList.contains('zoom-full')) { large.style.maxHeight = 'none'; return; }
+    if (large.style.maxWidth === 'none') large.style.maxWidth = '';
     const limit = Math.floor(window.innerHeight * 0.94);
     const imgH = large.getBoundingClientRect().height;
     const others = dialog.scrollHeight - imgH;
@@ -967,6 +1025,7 @@ function installPreviewNav() {
   const original = window.show;
   const nav = function (item, ...rest) {
     current = item || null;
+    try { if (scale !== 1) { resetZoom(); dialog.classList.remove('zoom-full'); } } catch {}
     let result;
     try { result = original.call(this, item, ...rest); }
     catch (e) { if (!(dialog.open && e && e.name === 'InvalidStateError')) throw e; }
@@ -976,6 +1035,60 @@ function installPreviewNav() {
   nav.__gaNav = true;
   for (const key of Object.keys(original)) nav[key] = original[key];
   window.show = nav;
+  // 마우스 휠 확대/축소: 커서가 있는 곳을 중심으로 키우고, 원본 해상도로 그려서 확대해도 선명해요. 확대 중엔 끌어서 이동.
+  let scale = 1, baseW = 0;
+  const hint = document.createElement('span'); hint.className = 'ga-zoom-hint'; wrap.append(hint);
+  document.head.append(Object.assign(document.createElement('style'), { textContent: '#preview .ga-zoom-hint{position:absolute;right:8px;top:8px;z-index:5;padding:3px 9px;border-radius:999px;background:rgba(38,36,44,.6);color:#fff;font-size:12px;font-weight:700;pointer-events:none}#preview .ga-zoom-hint:empty{display:none}#preview.ga-zoomed .ga-nav,#preview.ga-zoomed .ga-nav-count{display:none}#preview.ga-zoomed #large{cursor:grab}#preview.ga-dragging #large{cursor:grabbing}' }));
+  function resetZoom() {
+    scale = 1; large.style.width = ''; large.style.maxWidth = ''; hint.textContent = '';
+    dialog.classList.remove('ga-zoomed');
+  }
+  function zoomTo(next, cx, cy) {
+    if (wrap.classList.contains('pen-on')) return;
+    next = Math.min(8, Math.max(1, next));
+    if (Math.abs(next - scale) < 0.001) return;
+    const rect = large.getBoundingClientRect();
+    if (scale === 1) baseW = rect.width;
+    const rx = rect.width ? (cx - rect.left) / rect.width : 0.5, ry = rect.height ? (cy - rect.top) / rect.height : 0.5;
+    if (next <= 1.001) { dialog.classList.remove('zoom-full'); resetZoom(); fitSoon(); return; }
+    scale = next;
+    dialog.classList.add('zoom-full', 'ga-zoomed');
+    large.style.maxHeight = 'none'; large.style.maxWidth = 'none';
+    large.style.width = Math.round(baseW * scale) + 'px';
+    hint.textContent = Math.round(scale * 100) + '%';
+    const r2 = large.getBoundingClientRect();
+    dialog.scrollLeft += (r2.left + rx * r2.width) - cx;
+    dialog.scrollTop += (r2.top + ry * r2.height) - cy;
+  }
+  wrap.addEventListener('wheel', event => {
+    if (!dialog.open || wrap.classList.contains('pen-on')) return;
+    event.preventDefault();
+    const factor = Math.exp(-event.deltaY * (event.ctrlKey ? 0.01 : 0.0015));
+    zoomTo(scale * factor, event.clientX, event.clientY);
+  }, { passive: false });
+  // 원래 클릭(원본 크기 보기)을 끄면 휠 확대도 처음으로
+  new MutationObserver(() => { if (!dialog.classList.contains('zoom-full') && scale !== 1) { resetZoom(); fitSoon(); } }).observe(dialog, { attributes: true, attributeFilter: ['class'] });
+  dialog.addEventListener('close', () => { resetZoom(); dialog.classList.remove('zoom-full'); });
+  // 끌어서 이동(확대 중)
+  let drag = null, dragged = false;
+  large.addEventListener('pointerdown', event => {
+    if (scale === 1 || wrap.classList.contains('pen-on') || event.button !== 0) return;
+    drag = { x: event.clientX, y: event.clientY, l: dialog.scrollLeft, t: dialog.scrollTop }; dragged = false;
+    dialog.classList.add('ga-dragging');
+    try { large.setPointerCapture(event.pointerId); } catch {}
+    event.preventDefault();
+  });
+  large.addEventListener('pointermove', event => {
+    if (!drag) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) dragged = true;
+    dialog.scrollLeft = drag.l - dx; dialog.scrollTop = drag.t - dy;
+  });
+  const endDrag = () => { drag = null; dialog.classList.remove('ga-dragging'); };
+  large.addEventListener('pointerup', endDrag); large.addEventListener('pointercancel', endDrag);
+  large.addEventListener('dragstart', event => event.preventDefault());
+  wrap.addEventListener('click', event => { if (dragged && event.target === large) { event.stopPropagation(); event.preventDefault(); dragged = false; } }, true);
+  large.title = '휠을 돌리면 확대/축소, 클릭하면 원본 크기로 봐요';
   prev.onclick = event => { event.preventDefault(); event.stopPropagation(); go(-1); };
   next.onclick = event => { event.preventDefault(); event.stopPropagation(); go(1); };
   dialog.addEventListener('keydown', event => {
