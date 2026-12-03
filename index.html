@@ -182,6 +182,7 @@ async function boot(raw, name, admin) {
   installMtalkDownload();
   installAppShortcut();
   prepareImagePreviews();
+  installPreviewNav();
 }
 
 
@@ -749,6 +750,67 @@ function installBulkDelete() {
       btn.textContent = '선택 삭제'; delete btn.dataset.busy; sync();
     }
   };
+}
+
+// 이미지 미리보기 좌우 화살표: 지금 목록에 보이는 이미지 순서대로 이전/다음 이미지를 봐요.
+// 키보드 ←/→, 휴대폰은 좌우로 밀어도 넘어가요(형광펜을 켠 동안은 밀기 제외).
+function installPreviewNav() {
+  const dialog = document.getElementById('preview');
+  if (typeof window.show !== 'function' || !dialog || !dialog.querySelector('#large')) { setTimeout(installPreviewNav, 500); return; }
+  if (window.show.__gaNav) return;
+  const css = document.createElement('style');
+  css.textContent = '#preview .pen-wrap{position:relative}'
+    + '#preview .ga-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:5;width:46px;height:64px;border:0;border-radius:12px;background:rgba(38,36,44,.55);color:#fff;font-size:34px;font-weight:700;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}'
+    + '#preview .ga-nav:hover{background:rgba(181,27,58,.85)}#preview .ga-nav[hidden]{display:none}'
+    + '#preview .ga-nav-prev{left:6px}#preview .ga-nav-next{right:6px}'
+    + '#preview .ga-nav-count{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:5;padding:3px 10px;border-radius:999px;background:rgba(38,36,44,.6);color:#fff;font-size:13px;font-weight:700;pointer-events:none}';
+  document.head.append(css);
+  const wrap = dialog.querySelector('.pen-wrap') || dialog.querySelector('#large').parentElement;
+  const mk = (cls, text, label) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'ga-nav ' + cls; b.textContent = text; b.setAttribute('aria-label', label); b.title = label; wrap.append(b); return b; };
+  const prev = mk('ga-nav-prev', '‹', '이전 이미지'), next = mk('ga-nav-next', '›', '다음 이미지');
+  const count = document.createElement('span'); count.className = 'ga-nav-count'; wrap.append(count);
+  let current = null;
+  const list = () => [...document.querySelectorAll('#grid article')].map(card => card.__item).filter(item => item && !item.pdf && !item.video && !item.ppt && item.url);
+  const position = () => { const l = list(); return { l, i: current ? l.indexOf(current) : -1 }; };
+  function update() {
+    const { l, i } = position();
+    const ok = i >= 0 && l.length > 1;
+    prev.hidden = !ok || i === 0; next.hidden = !ok || i === l.length - 1;
+    count.hidden = !ok; count.textContent = ok ? (i + 1) + ' / ' + l.length : '';
+  }
+  function go(step) {
+    const { l, i } = position();
+    if (i < 0) return;
+    const target = l[i + step];
+    if (!target) return;
+    window.show(target);
+  }
+  const original = window.show;
+  const nav = function (item, ...rest) {
+    current = item || null;
+    let result;
+    try { result = original.call(this, item, ...rest); }
+    catch (e) { if (!(dialog.open && e && e.name === 'InvalidStateError')) throw e; }
+    try { update(); } catch {}
+    return result;
+  };
+  nav.__gaNav = true;
+  for (const key of Object.keys(original)) nav[key] = original[key];
+  window.show = nav;
+  prev.onclick = event => { event.preventDefault(); event.stopPropagation(); go(-1); };
+  next.onclick = event => { event.preventDefault(); event.stopPropagation(); go(1); };
+  dialog.addEventListener('keydown', event => {
+    if (!dialog.open || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); go(-1); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); go(1); }
+  });
+  let sx = null, sy = 0;
+  wrap.addEventListener('touchstart', event => { if (wrap.classList.contains('pen-on') || event.touches.length !== 1) { sx = null; return; } sx = event.touches[0].clientX; sy = event.touches[0].clientY; }, { passive: true });
+  wrap.addEventListener('touchend', event => {
+    if (sx === null) return;
+    const t = event.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy; sx = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
+  }, { passive: true });
 }
 
 // 운전자 체크리스트: PDF 문서 탭 오른쪽 탭. 처음엔 리플릿 원본(drv-basic.jpg), 가입 년/월을 넣으면
