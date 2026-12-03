@@ -1037,7 +1037,8 @@ function installPageGrid() {
   if (!box || !sel || !pdfPage || !stage || typeof window.__pdfThumbPage !== 'function') { setTimeout(installPageGrid, 500); return; }
   if (document.getElementById('gaGridBtn')) return;
   const css = document.createElement('style');
-  css.textContent = '.ga-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;max-height:72vh;overflow:auto;padding:4px 2px 10px}'
+  css.textContent = '.ga-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--ga-cell,280px),1fr));gap:12px;max-height:72vh;overflow:auto;padding:4px 2px 10px}'
+    + '.ga-grid-size{display:inline-flex;gap:4px;align-items:center;margin-inline-start:6px;font-size:13px;font-weight:800;color:#5d5259}.ga-grid-size button{padding:4px 10px;min-height:30px}.ga-grid-size button.on{background:#1652d9;color:#fff;border-color:#1652d9}'
     + '.ga-grid-card{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;border:2px solid #eadde1;border-radius:10px;background:#fff;cursor:pointer;font:inherit}'
     + '.ga-grid-card:hover{border-color:#b51b3a}.ga-grid-card.current{border-color:#1652d9;box-shadow:0 0 0 2px #1652d955}'
     + '.ga-grid-card canvas,.ga-grid-card img{display:block;width:100%;height:auto;min-height:90px;background:#f5f0f2;border-radius:4px}'
@@ -1045,8 +1046,37 @@ function installPageGrid() {
     + '.ga-grid-btn.on{background:#1652d9!important;color:#fff!important;border-color:#1652d9!important}'
     + '#pdfDialog .ga-grid{max-height:calc(94vh - 170px);min-width:min(86vw,900px)}';
   document.head.append(css);
+  // 선명한 쪽 그림: 칸 너비 × 화면 배율 × 1.6 해상도로 직접 그려요(글씨를 대략 읽을 수 있게).
+  const SIZES = [['작게', 200], ['보통', 300], ['크게', 460]];
+  let cell = 300; try { cell = Number(localStorage.getItem('gaGridCell')) || 300; } catch {}
+  const pdfDocs = new Map();
+  const loadPdf = url => { if (!pdfDocs.has(url)) { const lib = window.pdfjsLib; try { lib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; } catch {} const p = lib.getDocument({ url }).promise; p.catch(() => pdfDocs.delete(url)); pdfDocs.set(url, p); } return pdfDocs.get(url); };
+  async function sharpThumb(url, n, card) {
+    const doc = await loadPdf(url);
+    const page = await doc.getPage(n);
+    const base = page.getViewport({ scale: 1 });
+    const cssW = Math.max(160, card.clientWidth - 16);
+    const target = Math.min(2000, Math.max(700, Math.round(cssW * (window.devicePixelRatio || 1) * 1.6)));
+    const vp = page.getViewport({ scale: target / base.width });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    card.querySelector('canvas, img')?.replaceWith(canvas);
+  }
+  function sizeBar(onChange) {
+    const bar = document.createElement('span'); bar.className = 'ga-grid-size';
+    bar.append('크기');
+    for (const [label, px] of SIZES) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'action' + (px === cell ? ' on' : ''); b.textContent = label;
+      b.onclick = () => { cell = px; try { localStorage.setItem('gaGridCell', String(px)); } catch {} bar.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); onChange(); };
+      bar.append(b);
+    }
+    return bar;
+  }
   function buildGrid(total, current, drawThumb, onPick) {
     const grid = document.createElement('div'); grid.className = 'ga-grid';
+    grid.style.setProperty('--ga-cell', cell + 'px');
     const io = new IntersectionObserver(entries => {
       for (const e of entries) {
         if (!e.isIntersecting) continue;
@@ -1099,7 +1129,7 @@ function installPageGrid() {
     const draw = async (n, card) => {
       const canvas = card.querySelector('canvas');
       if (doc.live === false) { const img = document.createElement('img'); img.src = g('pageImage')(doc, n); img.alt = n + '쪽'; canvas.replaceWith(img); return; }
-      await window.__pdfThumbPage(url, canvas, n);
+      await sharpThumb(url, n, card);
     };
     tabGrid = buildGrid(total, Number(pdfPage.value) || 1, draw, n => {
       closeTabGrid();
@@ -1108,6 +1138,9 @@ function installPageGrid() {
       try { g('renderPdfPreview')(); } catch { pdfPage.dispatchEvent(new Event('change')); }
       stage.scrollIntoView({ block: 'nearest' });
     });
+    const bar = sizeBar(() => openTabGrid());
+    tabGrid.prepend(Object.assign(document.createElement('div'), { style: 'grid-column:1/-1' }));
+    tabGrid.firstChild.append(bar);
     stage.after(tabGrid);
   }
   tabBtn.onclick = () => { if (tabGrid || tabBtn.classList.contains('on')) closeTabGrid(); else openTabGrid(); };
@@ -1130,12 +1163,15 @@ function installPageGrid() {
       const url = currentItem.url;
       dBtn.classList.add('on'); dBtn.textContent = '한 쪽씩 보기';
       if (view) view.style.display = 'none';
-      dlgGrid = buildGrid(total, page, (n, card) => window.__pdfThumbPage(url, card.querySelector('canvas'), n), n => {
+      dlgGrid = buildGrid(total, page, (n, card) => sharpThumb(url, n, card), n => {
         const from = pageNow().page;
         closeDlgGrid();
         const key = n > from ? 'ArrowRight' : 'ArrowLeft';
         for (let k = 0; k < Math.abs(n - from); k++) pdfDialog.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
       });
+      const bar = sizeBar(() => { closeDlgGrid(); openDlgGrid(); });
+      dlgGrid.prepend(Object.assign(document.createElement('div'), { style: 'grid-column:1/-1' }));
+      dlgGrid.firstChild.append(bar);
       (view || pdfDialog.querySelector('.actions')).before(dlgGrid);
     }
     dBtn.onclick = () => { if (dlgGrid) closeDlgGrid(); else openDlgGrid(); };
