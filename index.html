@@ -155,6 +155,17 @@ async function boot(raw, name, admin) {
   document.head.replaceChildren(...[...doc.head.childNodes].map(n => document.importNode(n, true)));
   for (const a of doc.body.attributes) document.body.setAttribute(a.name, a.value);
   document.body.replaceChildren(...[...doc.body.childNodes].map(n => document.importNode(n, true)));
+  // 삭제한 자료가 잠깐 보였다 사라지지 않게, 삭제·숨김이 반영될 때까지 '자료 정리 중' 화면을 보여 줘요(최대 8초).
+  if (!window.__gaEditsApplied) {
+    const prepCss = document.createElement('style'); prepCss.id = 'gaPrepCss';
+    prepCss.textContent = 'body.ga-prep > *:not(#gaPrep){visibility:hidden!important}#gaPrep{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;color:#6b5560;font-weight:700;font-size:16px;z-index:99999;pointer-events:none}';
+    document.head.append(prepCss);
+    const prep = document.createElement('div'); prep.id = 'gaPrep'; prep.textContent = '자료를 정리하는 중…';
+    document.body.append(prep); document.body.classList.add('ga-prep');
+    const reveal = () => { requestAnimationFrame(() => requestAnimationFrame(() => { document.body.classList.remove('ga-prep'); prep.remove(); })); };
+    window.addEventListener('ga-edits', reveal, {once: true});
+    setTimeout(reveal, 8000);
+  }
   for (const old of [...document.querySelectorAll('script')]) {
     const s = document.createElement('script');
     for (const a of old.attributes) s.setAttribute(a.name, a.value);
@@ -252,7 +263,7 @@ const shared = (() => {
   const itemsSnap = () => ({metadata: {fromCache: false}, docs: (state?.items || []).map(it => ({id: it.id, data: () => ({...it, assetId: it.id, createdAt: ''})}))});
   const editsSnap = () => ({metadata: {fromCache: false}, docs: Object.entries(state?.edits || {}).map(([k, v]) => ({id: k, data: () => v}))});
   const foldersSnap = () => ({exists: true, data: () => state?.folders || {order: [], extra: []}});
-  function emit() { if (!state) return; for (const f of L.items) try { f(itemsSnap()); } catch {} for (const f of L.edits) try { f(editsSnap()); } catch {} for (const f of L.folders) try { f(foldersSnap()); } catch {} }
+  function emit() { if (!state) return; for (const f of L.items) try { f(itemsSnap()); } catch {} for (const f of L.edits) try { f(editsSnap()); } catch {} for (const f of L.folders) try { f(foldersSnap()); } catch {} if (L.edits.size) editsReady(); }
   // 서버가 잠깐 바쁘면(동시 요청 한도 등) 몇 번 더 시도해요. 실패한 채로 두면 삭제·숨김이 화면에 반영되지 않아요.
   function refresh() {
     loading = (async () => {
@@ -267,7 +278,9 @@ const shared = (() => {
     })();
     return loading;
   }
-  const listen = (set, snap) => (cb) => { set.add(cb); if (state) queueMicrotask(() => cb(snap())); else if (!loading) refresh(); return () => set.delete(cb); };
+  // 자료 목록(삭제·숨김 반영)이 처음 적용되면 'ga-edits' 신호를 보내요 → 그때 화면을 보여 줘요.
+  const editsReady = () => { if (window.__gaEditsApplied) return; window.__gaEditsApplied = true; try { window.dispatchEvent(new Event('ga-edits')); } catch {} };
+  const listen = (set, snap) => (cb) => { set.add(cb); if (state) queueMicrotask(() => { cb(snap()); if (set === L.edits) editsReady(); }); else if (!loading) refresh(); return () => set.delete(cb); };
   const after = async p => { const r = await p; await refresh(); return r; };
   const db = {
     doc(path) {
