@@ -178,6 +178,7 @@ async function boot(raw, name, admin) {
   installPdfDelete();
   installBulkDelete();
   installPdfDocDelete();
+  installPageGrid();
   installDriverChecklist();
   installFolderDelete();
   installMtalkDownload();
@@ -1022,6 +1023,126 @@ function installPdfDocDelete() {
   new MutationObserver(queue).observe(document.body, { childList: true, subtree: true });
   sel.addEventListener('change', queue);
   queue();
+}
+
+// PDF 여러 쪽 한번에 보기: PDF 문서 탭과 PDF 미리보기 창에서 [여러 쪽 보기]를 누르면 모든 쪽을 작은 그림으로 한 화면에 보여 줘요.
+// 그림을 누르면 그 쪽으로 바로 가요. (그림은 화면에 보이는 것부터 차례로 그려요)
+function installPageGrid() {
+  const g = name => { try { return (0, eval)(name); } catch { return undefined; } };
+  const box = document.getElementById('documentSearch');
+  const sel = document.getElementById('documentChoice');
+  const pdfPage = document.getElementById('pdfPage');
+  const stage = box && box.querySelector('.pdf-stage');
+  const pdfDialog = document.getElementById('pdfDialog');
+  if (!box || !sel || !pdfPage || !stage || typeof window.__pdfThumbPage !== 'function') { setTimeout(installPageGrid, 500); return; }
+  if (document.getElementById('gaGridBtn')) return;
+  const css = document.createElement('style');
+  css.textContent = '.ga-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;max-height:72vh;overflow:auto;padding:4px 2px 10px}'
+    + '.ga-grid-card{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;border:2px solid #eadde1;border-radius:10px;background:#fff;cursor:pointer;font:inherit}'
+    + '.ga-grid-card:hover{border-color:#b51b3a}.ga-grid-card.current{border-color:#1652d9;box-shadow:0 0 0 2px #1652d955}'
+    + '.ga-grid-card canvas,.ga-grid-card img{display:block;width:100%;height:auto;min-height:90px;background:#f5f0f2;border-radius:4px}'
+    + '.ga-grid-card span{font-size:13px;font-weight:800;color:#5d5259}'
+    + '.ga-grid-btn.on{background:#1652d9!important;color:#fff!important;border-color:#1652d9!important}'
+    + '#pdfDialog .ga-grid{max-height:calc(94vh - 170px);min-width:min(86vw,900px)}';
+  document.head.append(css);
+  function buildGrid(total, current, drawThumb, onPick) {
+    const grid = document.createElement('div'); grid.className = 'ga-grid';
+    const io = new IntersectionObserver(entries => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        io.unobserve(e.target);
+        const card = e.target, n = Number(card.dataset.page);
+        drawThumb(n, card).catch(() => { const s = card.querySelector('span'); if (s) s.textContent = n + '쪽 (그리지 못했어요)'; });
+      }
+    }, { root: grid, rootMargin: '300px' });
+    for (let n = 1; n <= total; n++) {
+      const card = document.createElement('button'); card.type = 'button'; card.className = 'ga-grid-card' + (n === current ? ' current' : '');
+      card.dataset.page = String(n);
+      const c = document.createElement('canvas'); c.width = 3; c.height = 4;
+      const label = document.createElement('span'); label.textContent = n + '쪽';
+      card.append(c, label);
+      card.onclick = () => onPick(n);
+      grid.append(card);
+      io.observe(card);
+    }
+    grid.__io = io;
+    return grid;
+  }
+  const drop = grid => { if (grid) { try { grid.__io.disconnect(); } catch {} grid.remove(); } };
+
+  // ---- PDF 문서 탭 ----
+  const orig = document.getElementById('documentOriginal');
+  const tabBtn = document.createElement('button');
+  tabBtn.type = 'button'; tabBtn.className = 'action ga-grid-btn'; tabBtn.id = 'gaGridBtn'; tabBtn.textContent = '여러 쪽 보기';
+  tabBtn.title = '모든 쪽을 작은 그림으로 한 번에 봐요';
+  (orig || pdfPage).before(tabBtn);
+  let tabGrid = null;
+  function closeTabGrid() { drop(tabGrid); tabGrid = null; stage.style.display = ''; tabBtn.classList.remove('on'); tabBtn.textContent = '여러 쪽 보기'; }
+  async function openTabGrid() {
+    const docs = g('guideDocuments') || [];
+    const doc = docs[Number(sel.value)];
+    if (!doc) return;
+    let total = Number(doc.pages) || 1;
+    const url = doc.filename + '.pdf';
+    tabBtn.classList.add('on'); tabBtn.textContent = '한 쪽씩 보기';
+    stage.style.display = 'none';
+    drop(tabGrid);
+    const holder = document.createElement('p'); holder.textContent = '쪽 목록을 불러오는 중…';
+    stage.after(holder);
+    try {
+      if (doc.live !== false) { const canvas = document.createElement('canvas'); const r = await window.__pdfThumbPage(url, canvas, 1); total = r.total || total; }
+    } catch {}
+    holder.remove();
+    if (!tabBtn.classList.contains('on')) return;
+    const draw = async (n, card) => {
+      const canvas = card.querySelector('canvas');
+      if (doc.live === false) { const img = document.createElement('img'); img.src = g('pageImage')(doc, n); img.alt = n + '쪽'; canvas.replaceWith(img); return; }
+      await window.__pdfThumbPage(url, canvas, n);
+    };
+    tabGrid = buildGrid(total, Number(pdfPage.value) || 1, draw, n => {
+      closeTabGrid();
+      if (![...pdfPage.options].some(o => Number(o.value) === n)) { try { g('resetPdfPreview')(); } catch {} }
+      pdfPage.value = String(n);
+      try { g('renderPdfPreview')(); } catch { pdfPage.dispatchEvent(new Event('change')); }
+      stage.scrollIntoView({ block: 'nearest' });
+    });
+    stage.after(tabGrid);
+  }
+  tabBtn.onclick = () => { if (tabGrid || tabBtn.classList.contains('on')) closeTabGrid(); else openTabGrid(); };
+  sel.addEventListener('change', () => { if (tabBtn.classList.contains('on')) openTabGrid(); });
+
+  // ---- PDF 미리보기 창(자료 카드에서 연 PDF) ----
+  if (pdfDialog && typeof window.__openPdf === 'function' && !window.__openPdf.__gaGrid) {
+    let currentItem = null, dlgGrid = null;
+    const view = pdfDialog.querySelector('.pdf-view');
+    const info = document.getElementById('pdfPageInfo');
+    const dBtn = document.createElement('button');
+    dBtn.type = 'button'; dBtn.className = 'action ga-grid-btn'; dBtn.textContent = '여러 쪽 보기';
+    const next = document.getElementById('pdfNext');
+    (next || info).after(dBtn);
+    const pageNow = () => { const m = String(info && info.textContent || '').match(/(\d+)\s*\/\s*(\d+)/); return m ? { page: +m[1], total: +m[2] } : { page: 1, total: 1 }; };
+    function closeDlgGrid() { drop(dlgGrid); dlgGrid = null; if (view) view.style.display = ''; dBtn.classList.remove('on'); dBtn.textContent = '여러 쪽 보기'; }
+    function openDlgGrid() {
+      if (!currentItem) return;
+      const { page, total } = pageNow();
+      const url = currentItem.url;
+      dBtn.classList.add('on'); dBtn.textContent = '한 쪽씩 보기';
+      if (view) view.style.display = 'none';
+      dlgGrid = buildGrid(total, page, (n, card) => window.__pdfThumbPage(url, card.querySelector('canvas'), n), n => {
+        const from = pageNow().page;
+        closeDlgGrid();
+        const key = n > from ? 'ArrowRight' : 'ArrowLeft';
+        for (let k = 0; k < Math.abs(n - from); k++) pdfDialog.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      });
+      (view || pdfDialog.querySelector('.actions')).before(dlgGrid);
+    }
+    dBtn.onclick = () => { if (dlgGrid) closeDlgGrid(); else openDlgGrid(); };
+    pdfDialog.addEventListener('close', closeDlgGrid);
+    const original = window.__openPdf;
+    const wrapped = async function (item, ...rest) { closeDlgGrid(); currentItem = item || null; return original.call(this, item, ...rest); };
+    wrapped.__gaGrid = true;
+    window.__openPdf = wrapped;
+  }
 }
 
 // 이미지 미리보기 좌우 화살표: 지금 목록에 보이는 이미지 순서대로 이전/다음 이미지를 봐요.
