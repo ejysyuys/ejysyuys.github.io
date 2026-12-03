@@ -115,13 +115,23 @@ async function readySW() {
   }
 }
 
+// 빠른 시작: 로그인 화면이 떠 있는 동안 화면 파일(a.bin)을 미리 받고 복호화 도우미(SW)도 미리 준비해요.
+let aBinPromise = null;
+const prefetchApp = () => { if (!aBinPromise) { aBinPromise = fetchBytes('a.bin'); aBinPromise.catch(() => { aBinPromise = null; }); } return aBinPromise; };
+try { prefetchApp(); } catch {}
+let swPromise = null;
+const readySWOnce = () => { if (!swPromise) { swPromise = readySW(); swPromise.catch(() => { swPromise = null; }); } return swPromise; };
+try { readySWOnce().catch(() => {}); } catch {}
 async function boot(raw, name, admin) {
   if (booted) return; RAW = raw; userName = name || ''; isAdmin = !!admin; shared.refresh();
   show(''); $('#loading').hidden = false;
-  try { await readySW(); await sendKey(); }
+  const appBytes = prefetchApp();
+  try { await readySWOnce(); await sendKey(); }
   catch (e) { $('#loading').textContent = e.message === 'nosw' ? '이 브라우저에서는 자료를 열 수 없어요. 크롬·엣지·사파리 최신 버전에서 열어 주세요.' : '자료를 여는 준비가 끝나지 않았어요. 새로고침해 주세요.'; return; }
   const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
-  const html = td.decode(await dec(key, await fetchBytes('a.bin')));
+  let appRaw;
+  try { appRaw = await appBytes; } catch { appRaw = await fetchBytes('a.bin'); }
+  const html = td.decode(await dec(key, appRaw));
   booted = true;
   window.claude = {use: async name => {
     if (name === 'downloads') return {save: async ({filename, data}) => {
@@ -169,6 +179,10 @@ async function boot(raw, name, admin) {
     };
     window.addEventListener('ga-edits', reveal, {once: true});
     setTimeout(reveal, 8000);
+  }
+  // 외부 스크립트(PDF 보기 등)는 미리 한꺼번에 받아 두고, 실행만 순서대로 해요.
+  for (const old of [...document.querySelectorAll('script[src]')]) {
+    try { const l = document.createElement('link'); l.rel = 'preload'; l.as = 'script'; l.href = old.src; if (old.crossOrigin) l.crossOrigin = old.crossOrigin; document.head.append(l); } catch {}
   }
   for (const old of [...document.querySelectorAll('script')]) {
     const s = document.createElement('script');
