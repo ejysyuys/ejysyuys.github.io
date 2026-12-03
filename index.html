@@ -1339,6 +1339,7 @@ function installFolderDelete() {
   // 폴더 이름 수정: 화면에 보이는 이름만 바꿔요(자료 분류 값은 그대로라 자료·순서·묶음이 그대로 유지돼요).
   const customName = value => (value && conf.names && Object.prototype.hasOwnProperty.call(conf.names, value)) ? conf.names[value] : '';
   window.__gaFolderRename = customName;
+  window.__gaSetFolderName = async (value, name) => { conf.names = { ...conf.names, [value]: name }; const r = await saveConf(); queue(); return r; };
   const nodes = () => { try { const n = window.__folderNodes; return (typeof n === 'function' ? n() : n) || []; } catch { return []; } };
   const flat = () => {
     // 왼쪽 폴더 필터(#category)의 목록을 그대로 씁니다(없으면 폴더 트리에서).
@@ -2430,10 +2431,14 @@ function groupCoverageFolders() {
       }
       return list;
     }
+    // 묶음(암·순환계 등)에는 '묶음 바로 아래에' 새 폴더를 만들 수 있어요. 기본 폴더(분류값이 f:가 아닌 것) 아래에는 만들 수 없어서 고를 수 없게 해요.
+    const GROUP = '__group__:';
     function places(upper) {
       const out = [];
+      if (upper.group) out.push([GROUP + upper.label, '(' + upper.label + ' 바로 아래에 새 폴더)']);
       for (const member of upper.members) {
-        if (exists(member.value)) out.push([member.value, upper.group ? (customName(member.value) || cleanDisplay(member.name)) + ' 아래에' : '(이 폴더 바로 아래에)']);
+        const ok = String(member.value).startsWith('f:');
+        if (exists(member.value)) out.push([member.value, (upper.group ? (customName(member.value) || cleanDisplay(member.name)) + ' 아래에' : '(이 폴더 바로 아래에)') + (ok ? '' : ' (여기엔 만들 수 없어요)'), !ok]);
         for (const kid of member.kids || []) {
           if (!exists(kid.value)) continue;
           const parts = kid.value.slice(member.value.length + 1).split('/');
@@ -2442,6 +2447,16 @@ function groupCoverageFolders() {
         }
       }
       return out;
+    }
+    // 묶음 바로 아래 폴더: 묶음 규칙에 맞는 이름으로 맨 위 폴더를 만들고, 화면 이름은 입력한 이름으로 보여요.
+    function groupRawName(groupLabel, name) {
+      const group = groups.find(([label]) => label === groupLabel);
+      if (!group) return null;
+      const prefixes = ['4-5. ', '2-9. ', '5-1. ', '[★]', '[★]간병인 ', '3. 2대 ', '8. 운전자 ', '[★]순통치 ', '[★]표적항암 ', '[★]1-5종수술 ', '[★]변호사 현물지원 '];
+      const fits = raw => group[1].test(raw) && groups.find(([, pattern]) => pattern.test(raw)) === group;
+      for (const prefix of prefixes) { const raw = prefix + name; if (fits(raw) && cleanName(raw) === name) return { raw, rename: false }; }
+      for (const prefix of prefixes) { const raw = prefix + name; if (fits(raw)) return { raw, rename: true }; }
+      return null;
     }
     const box = document.createElement('div');
     box.dataset.gaFm = '';
@@ -2463,13 +2478,16 @@ function groupCoverageFolders() {
     function showWhere() {
       const newName = nameInput.value.trim() || '새 폴더';
       const value = upperSelect.value === TOP ? '' : lowerSelect.value;
+      if (String(value).startsWith(GROUP)) { where.textContent = '만들 위치: ' + value.slice(GROUP.length) + ' › ' + newName; return; }
       where.textContent = '만들 위치: ' + (value ? folderPath(value).join(' › ') + ' › ' : '') + newName + (value ? '' : ' (새 상위 폴더)');
     }
     function fillLower() {
       const isTop = upperSelect.value === TOP;
       lowerLabel.style.display = isTop ? 'none' : 'grid';
       const upper = list.find(item => item.key === upperSelect.value);
-      lowerSelect.replaceChildren(...(upper ? places(upper) : []).map(([value, text]) => new Option(text, value)));
+      lowerSelect.replaceChildren(...(upper ? places(upper) : []).map(([value, text, off]) => { const o = new Option(text, value); if (off) o.disabled = true; return o; }));
+      const firstOk = [...lowerSelect.options].find(o => !o.disabled);
+      if (firstOk) lowerSelect.value = firstOk.value;
       showWhere();
     }
     function refresh() {
@@ -2485,6 +2503,20 @@ function groupCoverageFolders() {
     box.querySelector('[data-fm-add]').addEventListener('click', async () => {
       const value = upperSelect.value === TOP ? '' : lowerSelect.value;
       if (!nameInput.value.trim()) { nameInput.focus(); where.textContent = '새 폴더 이름을 적어 주세요.'; return; }
+      if (String(value).startsWith(GROUP)) {
+        const name = nameInput.value.replace(/\//g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+        const plan = groupRawName(value.slice(GROUP.length), name);
+        if (!plan) { where.textContent = '이 묶음 바로 아래에는 만들 수 없어요. 묶음 안의 폴더를 골라 주세요.'; return; }
+        where.textContent = '폴더를 만드는 중…';
+        try {
+          const made = await shared.addFolder('', plan.raw);
+          if (plan.rename && window.__gaSetFolderName) await window.__gaSetFolderName(made, name);
+          nameInput.value = '';
+          where.textContent = '폴더를 만들었어요.';
+          setTimeout(refresh, 300);
+        } catch { where.textContent = '폴더를 만들지 못했어요. 잠시 후 다시 해 주세요.'; }
+        return;
+      }
       if (value && !String(value).startsWith('f:')) { where.textContent = '이 폴더 아래에는 새 폴더를 만들 수 없어요. 다른 위치를 골라 주세요.'; return; }
       where.textContent = '폴더를 만드는 중…';
       try {
