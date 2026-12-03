@@ -753,6 +753,7 @@ function installBulkDelete() {
 }
 
 // 이미지 미리보기 좌우 화살표: 지금 목록에 보이는 이미지 순서대로 이전/다음 이미지를 봐요.
+// 미리보기 이미지는 세로로 긴 것도 스크롤 없이 한 화면에 다 보이게 맞춰요(이미지를 클릭하면 원본 크기).
 // 키보드 ←/→, 휴대폰은 좌우로 밀어도 넘어가요(형광펜을 켠 동안은 밀기 제외).
 function installPreviewNav() {
   const dialog = document.getElementById('preview');
@@ -769,20 +770,46 @@ function installPreviewNav() {
   const mk = (cls, text, label) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'ga-nav ' + cls; b.textContent = text; b.setAttribute('aria-label', label); b.title = label; wrap.append(b); return b; };
   const prev = mk('ga-nav-prev', '‹', '이전 이미지'), next = mk('ga-nav-next', '›', '다음 이미지');
   const count = document.createElement('span'); count.className = 'ga-nav-count'; wrap.append(count);
+  const large = dialog.querySelector('#large');
+  // 한 화면 맞춤: 위치 줄·버튼 줄 높이를 뺀 나머지 높이를 이미지 최대 높이로 써요.
+  function fit() {
+    if (!dialog.open) return;
+    if (dialog.classList.contains('zoom-full')) { large.style.maxHeight = 'none'; return; }
+    const limit = Math.floor(window.innerHeight * 0.94);
+    const imgH = large.getBoundingClientRect().height;
+    const others = dialog.scrollHeight - imgH;
+    const h = Math.max(160, limit - others - 2);
+    if (large.style.maxHeight !== h + 'px') large.style.maxHeight = h + 'px';
+    dialog.scrollTop = 0;
+  }
+  const fitSoon = () => requestAnimationFrame(() => { fit(); requestAnimationFrame(fit); });
+  large.addEventListener('load', fitSoon);
+  window.addEventListener('resize', fitSoon);
+  new MutationObserver(fitSoon).observe(dialog, { attributes: true, attributeFilter: ['class', 'open'] });
   let current = null;
   const list = () => [...document.querySelectorAll('#grid article')].map(card => card.__item).filter(item => item && !item.pdf && !item.video && !item.ppt && item.url);
+  const pending = () => document.querySelector('#grid .more-sentinel');
   const position = () => { const l = list(); return { l, i: current ? l.indexOf(current) : -1 }; };
   function update() {
     const { l, i } = position();
-    const ok = i >= 0 && l.length > 1;
-    prev.hidden = !ok || i === 0; next.hidden = !ok || i === l.length - 1;
-    count.hidden = !ok; count.textContent = ok ? (i + 1) + ' / ' + l.length : '';
+    const more = !!pending();
+    const ok = i >= 0 && (l.length > 1 || more);
+    prev.hidden = !ok || i === 0; next.hidden = !ok || (i === l.length - 1 && !more);
+    count.hidden = !ok; count.textContent = ok ? (i + 1) + ' / ' + l.length + (more ? '+' : '') : '';
   }
-  function go(step) {
-    const { l, i } = position();
+  async function go(step) {
+    let { l, i } = position();
     if (i < 0) return;
-    const target = l[i + step];
-    if (!target) return;
+    let target = l[i + step];
+    if (!target && step > 0 && pending()) {
+      // 아직 안 불러온 자료가 있으면 목록 끝을 불러온 뒤 넘겨요.
+      const before = l.length;
+      try { pending().scrollIntoView({ block: 'end' }); } catch {}
+      for (let n = 0; n < 20 && list().length === before && pending(); n++) await new Promise(r => setTimeout(r, 100));
+      ({ l, i } = position());
+      target = l[i + step];
+    }
+    if (!target) { update(); return; }
     window.show(target);
   }
   const original = window.show;
@@ -791,7 +818,7 @@ function installPreviewNav() {
     let result;
     try { result = original.call(this, item, ...rest); }
     catch (e) { if (!(dialog.open && e && e.name === 'InvalidStateError')) throw e; }
-    try { update(); } catch {}
+    try { update(); fitSoon(); } catch {}
     return result;
   };
   nav.__gaNav = true;
