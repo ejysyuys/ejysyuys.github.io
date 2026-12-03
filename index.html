@@ -177,6 +177,7 @@ async function boot(raw, name, admin) {
   installMultiSave();
   installPdfDelete();
   installBulkDelete();
+  installPdfDocDelete();
   installDriverChecklist();
   installFolderDelete();
   installMtalkDownload();
@@ -750,6 +751,96 @@ function installBulkDelete() {
       btn.textContent = '선택 삭제'; delete btn.dataset.busy; sync();
     }
   };
+}
+
+// PDF 문서 탭 삭제(관리자): 고른 PDF 문서를 모두에게서 숨겨요. 서버 설정(b99996)에 숨긴 문서 목록을 두고,
+// 관리자는 [삭제한 PDF] 목록에서 [되살리기]로 다시 보이게 할 수 있어요.
+function installPdfDocDelete() {
+  const box = document.getElementById('documentSearch');
+  const sel = document.getElementById('documentChoice');
+  const orig = document.getElementById('documentOriginal');
+  let docs = null;
+  try { docs = (0, eval)('typeof guideDocuments !== "undefined" ? guideDocuments : null'); } catch {}
+  if (!box || !sel || !orig || !Array.isArray(docs)) { setTimeout(installPdfDocDelete, 500); return; }
+  if (document.getElementById('gaDocDelete')) return;
+  const KEY = 'b99996';
+  let hidden = [];
+  const css = document.createElement('style');
+  css.textContent = '#gaDocDelete,#gaDocTrash{display:none}body.ga-admin #gaDocDelete{display:inline-flex}body.ga-admin #gaDocTrash:not([hidden]){display:block}'
+    + '#gaDocDelete{border-color:#8a1230!important;color:#8a1230!important}'
+    + '#gaDocTrash{margin:10px 0 4px;padding:10px 12px;border:1px dashed #d9b8c0;border-radius:10px;background:#fff9fa;font-size:14px}#gaDocTrash .row{display:flex;align-items:center;gap:8px;margin:4px 0}#gaDocTrash .row span{flex:1}';
+  document.head.append(css);
+  const del = document.createElement('button');
+  del.type = 'button'; del.className = 'action'; del.id = 'gaDocDelete'; del.textContent = '이 PDF 삭제'; del.title = '이 PDF 문서를 모든 매니저 화면에서 숨겨요 (관리자)';
+  orig.after(del);
+  const trash = document.createElement('div'); trash.id = 'gaDocTrash'; trash.hidden = true;
+  (box.querySelector('.pdf-doc-list') || box.querySelector('summary')).after(trash);
+  const say = text => { try { (0, eval)('message')(text); } catch { alert(text); } };
+  const fileOf = i => docs[i] && docs[i].filename;
+  const titleOf = i => (sel.options[i] && sel.options[i].textContent) || String(fileOf(i) || '').replace('docs/', '');
+  const isHidden = i => hidden.includes(fileOf(i));
+  const save = list => api({ a: 'edit_set', key: KEY, meta: { title: 'PDF 문서 설정', category: '', sourceDate: '', text: JSON.stringify({ hiddenDocs: list }), issue: false, hidden: true }, t: savedToken() });
+  let busy = false;
+  function apply() {
+    busy = true;
+    try {
+      [...sel.options].forEach((o, i) => { const h = isHidden(i); if (o.hidden !== h) { o.hidden = h; o.disabled = h; } });
+      box.querySelectorAll('.pdf-doc-list .pdf-doc').forEach((b, i) => { const h = isHidden(i); const want = h ? 'none' : ''; if (b.style.display !== want) b.style.display = want; });
+      const hiddenTitles = docs.map((_, i) => i).filter(isHidden).map(titleOf);
+      document.querySelectorAll('.ss-doc').forEach(b => { const h = hiddenTitles.some(t => b.textContent.includes('· ' + t)); const want = h ? 'none' : ''; if (b.style.display !== want) b.style.display = want; });
+      const visible = docs.filter((_, i) => !isHidden(i)).length;
+      const tab = document.getElementById('tabPdf');
+      if (tab && /^PDF 문서 \(\d+\)$/.test(tab.textContent.trim())) { const t = 'PDF 문서 (' + visible + ')'; if (tab.textContent !== t) tab.textContent = t; }
+      if (isHidden(Number(sel.value))) {
+        const first = [...sel.options].findIndex((_, i) => !isHidden(i));
+        if (first >= 0) { sel.value = String(first); sel.dispatchEvent(new Event('change')); }
+      }
+      const rows = docs.map((_, i) => i).filter(isHidden);
+      const sig = rows.join(',');
+      if (trash.dataset.sig !== sig) {
+        trash.dataset.sig = sig;
+        trash.hidden = !rows.length;
+        trash.replaceChildren(...(rows.length ? [Object.assign(document.createElement('b'), { textContent: '삭제한 PDF (관리자만 보여요)' })] : []), ...rows.map(i => {
+          const row = document.createElement('div'); row.className = 'row';
+          const name = document.createElement('span'); name.textContent = titleOf(i);
+          const back = document.createElement('button'); back.type = 'button'; back.className = 'action'; back.textContent = '되살리기';
+          back.onclick = () => restore(i, back);
+          row.append(name, back); return row;
+        }));
+      }
+      del.disabled = isHidden(Number(sel.value));
+    } finally { busy = false; }
+  }
+  let raf = 0;
+  const queue = () => { if (busy || raf) return; raf = requestAnimationFrame(() => { raf = 0; apply(); }); };
+  async function update(list, okText, btn) {
+    const before = hidden;
+    hidden = list; apply();
+    btn.disabled = true;
+    try { const r = await save(list); if (r && r.ok === false) throw new Error(r.err || 'save'); say(okText); }
+    catch { hidden = before; apply(); alert('저장하지 못했어요. 다시 로그인한 뒤 해 주세요.'); }
+    finally { btn.disabled = false; apply(); }
+  }
+  del.onclick = event => {
+    event.preventDefault();
+    if (!document.body.classList.contains('ga-admin')) return;
+    const i = Number(sel.value), file = fileOf(i);
+    if (!file || isHidden(i)) return;
+    if (!confirm('"' + titleOf(i) + '" PDF를 삭제할까요?\n\nPDF 문서 탭과 검색 결과에서 모든 매니저에게 안 보이게 돼요.\n(관리자는 [삭제한 PDF]에서 되살릴 수 있어요)')) return;
+    update([...new Set([...hidden, file])], '"' + titleOf(i) + '" PDF를 삭제했어요.', del);
+  };
+  function restore(i, btn) {
+    const file = fileOf(i);
+    update(hidden.filter(f => f !== file), '"' + titleOf(i) + '" PDF를 되살렸어요.', btn);
+  }
+  shared.db.collection('edits').onSnapshot(snap => {
+    const doc = snap.docs.find(item => item.id === KEY);
+    try { const c = JSON.parse((doc && doc.data().text) || '{}'); hidden = Array.isArray(c.hiddenDocs) ? c.hiddenDocs : []; } catch {}
+    queue();
+  });
+  new MutationObserver(queue).observe(document.body, { childList: true, subtree: true });
+  sel.addEventListener('change', queue);
+  queue();
 }
 
 // 이미지 미리보기 좌우 화살표: 지금 목록에 보이는 이미지 순서대로 이전/다음 이미지를 봐요.
