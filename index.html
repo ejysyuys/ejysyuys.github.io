@@ -176,6 +176,7 @@ async function boot(raw, name, admin) {
   warmUploads();
   installMultiSave();
   installPdfDelete();
+  installBulkDelete();
   installDriverChecklist();
   installFolderDelete();
   installMtalkDownload();
@@ -687,6 +688,67 @@ function installPdfDelete() {
   };
   wrap();
   let n = 0; const t = setInterval(() => { wrap(); if (++n > 20) clearInterval(t); }, 1000);
+}
+
+// 선택 삭제(관리자): 체크한 이미지·PDF를 한 번에 삭제. 직접 올린 자료는 서버에서 지우고, 원래 들어 있던 자료는 모두에게 숨겨요.
+function installBulkDelete() {
+  if (document.getElementById('gaBulkDelete')) return;
+  const clear = document.getElementById('clearSelection');
+  if (!clear) { setTimeout(installBulkDelete, 500); return; }
+  const css = document.createElement('style');
+  css.textContent = '#gaBulkDelete{display:none;border-color:#8a1230!important;color:#8a1230!important}body.ga-admin #gaBulkDelete{display:inline-flex}#gaBulkDelete:disabled{opacity:.45}';
+  document.head.append(css);
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'action'; btn.id = 'gaBulkDelete'; btn.textContent = '선택 삭제'; btn.title = '체크한 이미지·PDF 삭제 (관리자)';
+  clear.after(btn);
+  const sync = () => { if (!btn.dataset.busy) btn.disabled = clear.disabled; };
+  sync();
+  new MutationObserver(sync).observe(clear, { attributes: true, attributeFilter: ['disabled'] });
+  const say = text => { try { (0, eval)('message')(text); } catch { alert(text); } };
+  function picked() {
+    const out = [], seen = new Set();
+    const add = item => { if (item && typeof item === 'object' && !seen.has(item)) { seen.add(item); out.push(item); } };
+    document.querySelectorAll('#grid article').forEach(card => { const box = card.querySelector('input[type=checkbox]'); if (box && box.checked) add(card.__item); });
+    let sel = null, all = [];
+    try { sel = (0, eval)('typeof selected !== "undefined" ? selected : null'); } catch {}
+    try { all = (0, eval)('data') || []; } catch {}
+    if (sel) for (const x of (sel instanceof Map ? [...sel.keys()] : [...sel])) {
+      if (x && typeof x === 'object') add(x);
+      else if (x != null) add(all.find(item => item.key === x || item.url === x || item.docId === x || item.assetId === x || String(item.index) === String(x)));
+    }
+    return out.filter(item => !item.video && (item.uploaded || /^b\d{1,5}$/.test(item.key)));
+  }
+  btn.onclick = async event => {
+    event.preventDefault(); event.stopPropagation();
+    if (!document.body.classList.contains('ga-admin')) return;
+    const items = picked();
+    if (!items.length) { say('삭제할 이미지나 PDF를 먼저 선택해 주세요.'); return; }
+    const up = items.filter(item => item.uploaded), base = items.filter(item => !item.uploaded);
+    const pdfs = items.filter(item => item.pdf).length, imgs = items.length - pdfs;
+    if (!confirm('선택한 자료 ' + items.length + '개' + ' (이미지 ' + imgs + '개, PDF ' + pdfs + '개)를 삭제할까요?\n\n모든 매니저 화면에서 사라져요.' + (up.length ? '\n· 직접 올린 자료 ' + up.length + '개는 완전히 지워져요(되돌릴 수 없음).' : '') + (base.length ? '\n· 원래 들어 있던 자료 ' + base.length + '개는 숨겨져요.' : ''))) return;
+    btn.dataset.busy = '1'; btn.disabled = true;
+    const failed = [];
+    let n = 0;
+    try {
+      for (const item of items) {
+        btn.textContent = '삭제 중… ' + (++n) + ' / ' + items.length;
+        try {
+          const r = item.uploaded
+            ? await api({ a: 'item_del', id: item.docId, t: savedToken() })
+            : await api({ a: 'edit_set', key: item.key, meta: { title: item.title, category: item.category, sourceDate: item.sourceDate || '', text: item.text || '', issue: !!item.issue, hidden: true }, t: savedToken() });
+          if (r && r.ok === false) failed.push(item.title); else item.hidden = true;
+        } catch { failed.push(item.title); }
+      }
+      try { document.getElementById('clearSelection')?.click(); } catch {}
+      try { await shared.refresh(); } catch {}
+      try { (0, eval)('render')?.(); } catch {}
+      const done = items.length - failed.length;
+      if (failed.length) alert(done + '개를 삭제했어요.\n삭제하지 못한 자료 ' + failed.length + '개: ' + failed.slice(0, 10).join(', ') + (failed.length > 10 ? ' 외' : '') + '\n다시 로그인한 뒤 해 주세요.');
+      else say(done + '개를 삭제했어요.');
+    } finally {
+      btn.textContent = '선택 삭제'; delete btn.dataset.busy; sync();
+    }
+  };
 }
 
 // 운전자 체크리스트: PDF 문서 탭 오른쪽 탭. 처음엔 리플릿 원본(drv-basic.jpg), 가입 년/월을 넣으면
