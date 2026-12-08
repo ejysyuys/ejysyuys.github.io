@@ -221,6 +221,7 @@ async function boot(raw, name, admin) {
   installPdfDocDelete();
   installPageGrid();
   installHideTermsTab();
+  installTermsTab();
   installDriverChecklist();
   installFolderDelete();
   installMtalkDownload();
@@ -1235,7 +1236,7 @@ function installPageGrid() {
 function installHideTermsTab() {
   const hide = () => {
     for (const b of document.querySelectorAll('.side-tab')) {
-      if (b.textContent.trim() !== '약관') continue;
+      if (b.textContent.trim() !== '약관' || b.id === 'gaTermsTab') continue;
       if (b.getAttribute('aria-selected') === 'true') {
         const folders = [...document.querySelectorAll('.side-tab')].find(x => x.textContent.trim() === '자료 폴더');
         if (folders) folders.click();
@@ -1246,6 +1247,83 @@ function installHideTermsTab() {
   hide();
   const head = document.querySelector('#folderBox .side-tabs') || document.body;
   new MutationObserver(hide).observe(head, { childList: true, subtree: true });
+}
+
+// [약관] 탭: 왼쪽 [자료 폴더] 탭 오른쪽에 두고, 누르면 오른쪽 화면에 약관 PDF 목록을 보여요.
+// 약관 파일은 t/ 폴더에 있어요. 약관을 추가·교체할 때는 아래 TERMS 목록만 고치면 돼요.
+function installTermsTab() {
+  const TERMS = [
+    { name: '무배당 메리츠 The건강한 5.10.5 보장보험', no: '장기 약관 제2026-17호', start: '2026.12.01', pages: 1325, file: 't/meritz-thehealthy-5105-2610.pdf', dl: '무배당_메리츠_The건강한_5.10.5_보장보험2610약관.pdf' },
+    { name: '무배당 메리츠 The건강한 내Mom대로 5.10.5 보장보험', no: '장기 약관 제2026-17호', start: '2026.12.01', pages: 1370, file: 't/meritz-thehealthy-mom-5105-2610.pdf', dl: '무배당_메리츠_The건강한_내Mom대로_5.10.5_보장보험2610약관.pdf' },
+    { name: '무배당 내Mom같은 어린이보험', no: '장기 약관 제2026-17호', start: '2026.12.01', pages: 1753, file: 't/naemom-kids-2610.pdf', dl: '무배당_내Mom같은_어린이보험2610약관.pdf' },
+    { name: '무배당 내Mom같은 어린이보험 (태아전용)', no: '장기 약관 제2026-17호', start: '2026.12.01', pages: 1753, file: 't/naemom-kids-fetus-2610.pdf', dl: '무배당_내Mom같은_어린이보험2610태아전용약관.pdf' },
+    { name: '무배당 메리츠 통합간편건강보험(세만기형) 통합간편심사형', no: '장기 약관 제2026-17호', start: '2026.12.01', pages: 1754, file: 't/meritz-simple-health-2610.pdf', dl: '무배당_메리츠_통합간편건강보험세만기형2610통합간편심사형약관.pdf' },
+    { name: '무배당 메리츠 운전자 상해 종합보험', no: '장기 약관 제2026-15호', start: '2026.10.31', pages: 735, file: 't/meritz-driver-2610.pdf', dl: '무배당_메리츠_운전자_상해_종합보험2610약관.pdf' },
+  ];
+  const content = document.getElementById('contentPane');
+  const findFolders = () => [...document.querySelectorAll('#folderBox .side-tab, .side-tab')].find(b => b.textContent.trim() === '자료 폴더');
+  if (!content || !findFolders()) { setTimeout(installTermsTab, 500); return; }
+  if (!document.getElementById('gaTermsCss')) {
+    const css = document.createElement('style'); css.id = 'gaTermsCss';
+    css.textContent = '#gaTerms{display:none}#contentPane.mode-terms > :not(#gaTerms){display:none!important}#contentPane.mode-terms > #gaTerms{display:block}'
+      + '#gaTerms{padding:6px 2px 24px}#gaTerms h2{margin:4px 0 6px;font-size:22px;color:#26242c}#gaTerms .tm-sub{margin:0 0 16px;color:#746871;font-size:14px}'
+      + '#gaTerms .tm-list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}'
+      + '#gaTerms .tm-card{display:flex;flex-direction:column;gap:8px;background:#fff;border:1px solid #eadde1;border-radius:14px;padding:14px 16px}'
+      + '#gaTerms .tm-name{font-weight:800;font-size:17px;line-height:1.4;color:#26242c}#gaTerms .tm-meta{color:#746871;font-size:13px}'
+      + '#gaTerms .tm-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}#gaTerms .tm-row a{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border-radius:9px;font-weight:700;text-decoration:none;border:1px solid #ad1234}'
+      + '#gaTerms .tm-open{background:#ad1234;color:#fff}#gaTerms .tm-dl{background:#fff;color:#ad1234}';
+    document.head.append(css);
+  }
+  let panel = document.getElementById('gaTerms');
+  if (!panel) {
+    panel = document.createElement('section'); panel.id = 'gaTerms';
+    panel.innerHTML = '<h2>약관</h2><p class="tm-sub">메리츠화재 2610 상품 약관이에요. [열기]를 누르면 새 창에서 PDF가 열려요(파일이 커서 처음 열 때 조금 걸릴 수 있어요).</p><div class="tm-list"></div>';
+    const list = panel.querySelector('.tm-list');
+    for (const t of TERMS) {
+      const card = document.createElement('div'); card.className = 'tm-card';
+      const name = document.createElement('div'); name.className = 'tm-name'; name.textContent = t.name;
+      const meta = document.createElement('div'); meta.className = 'tm-meta'; meta.textContent = t.no + ' · 판매개시 ' + t.start + ' · ' + t.pages.toLocaleString() + '쪽';
+      const row = document.createElement('div'); row.className = 'tm-row';
+      const open = document.createElement('a'); open.className = 'tm-open'; open.href = t.file; open.target = '_blank'; open.rel = 'noopener'; open.textContent = '열기';
+      const dl = document.createElement('a'); dl.className = 'tm-dl'; dl.href = t.file; dl.download = t.dl; dl.textContent = '다운로드';
+      row.append(open, dl); card.append(name, meta, row); list.append(card);
+    }
+    content.append(panel);
+  }
+  const place = () => {
+    const folders = findFolders(); if (!folders) return;
+    let tab = document.getElementById('gaTermsTab');
+    if (!tab) {
+      tab = document.createElement('button'); tab.type = 'button'; tab.id = 'gaTermsTab';
+      tab.className = folders.className; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-selected', 'false'); tab.textContent = '약관';
+      tab.addEventListener('click', e => {
+        e.preventDefault(); e.stopPropagation();
+        content.classList.add('mode-terms');
+        for (const b of tab.parentElement.querySelectorAll('.side-tab')) if (b !== tab) b.setAttribute('aria-selected', 'false');
+        tab.setAttribute('aria-selected', 'true');
+        content.scrollTop = 0;
+      });
+    }
+    if (folders.nextElementSibling !== tab) folders.after(tab);
+    tab.style.display = '';
+  };
+  place();
+  const leave = e => {
+    if (!content.classList.contains('mode-terms')) return;
+    const tab = document.getElementById('gaTermsTab');
+    if (e && tab && tab.contains(e.target)) return;
+    content.classList.remove('mode-terms');
+    if (tab) tab.setAttribute('aria-selected', 'false');
+    const folders = findFolders();
+    if (folders && !(e && folders !== e.target && e.target.closest?.('.side-tab'))) folders.setAttribute('aria-selected', 'true');
+  };
+  // 다른 탭이나 왼쪽 폴더를 누르면 약관 화면을 닫고 원래 화면으로 돌아가요.
+  document.addEventListener('click', e => {
+    if (!content.classList.contains('mode-terms')) return;
+    if (e.target.closest?.('.side-tab, .pane-tab, #folderPanel, #folderBox')) leave(e);
+  }, true);
+  const head = document.querySelector('#folderBox .side-tabs') || document.getElementById('folderBox') || document.body;
+  new MutationObserver(() => { const t = document.getElementById('gaTermsTab'); if (!t || t.previousElementSibling !== findFolders()) place(); }).observe(head, { childList: true, subtree: true });
 }
 
 // 이미지 미리보기 좌우 화살표: 지금 목록에 보이는 이미지 순서대로 이전/다음 이미지를 봐요.
