@@ -1305,7 +1305,8 @@ function installRelatedSearch() {
       if (!g.some(w => w.length >= 2 && ((w.includes(t) && t.length >= 2) || t.includes(w)))) continue;
       for (const w of g) if (w !== t && !words.includes(w) && hits(w) > 0) words.push(w);
     }
-    const show = words.slice(0, 10);
+    // 겹치는 말은 하나만: '쇄석'은 '체외충격파쇄석술'에 들어 있으니 빼고, 검색어 안에 이미 있는 말('요로결석'의 '요로')도 빼요.
+    const show = words.filter(w => !tokens.some(t => t.includes(w)) && !words.some(o => o !== w && o.includes(w))).slice(0, 10);
     box.hidden = !show.length;
     box.replaceChildren(...(show.length ? [Object.assign(document.createElement('span'), { className: 'gr-h', textContent: '연관 검색어' })] : []), ...show.map(w => {
       const b = document.createElement('button'); b.type = 'button'; b.textContent = label(w);
