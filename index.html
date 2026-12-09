@@ -38,8 +38,8 @@ body,button,input,select,textarea{font-family:"GA Paperlogy",system-ui,"Malgun G
 <label for="rbranch">지점명</label><input id="rbranch" type="text" required placeholder="예: 중부GA1지점">
 <button type="submit">비밀번호 초기화</button><p class="err" role="alert"></p><p class="sub">관리자 계정은 직접 초기화할 수 없어요. 관리자에게 요청해 주세요.<br><a href="#" class="back">로그인으로 돌아가기</a></p></form>
 <form id="change" hidden><h2>새 비밀번호 만들기</h2><p class="sub" id="changeNote">첫 로그인이에요. 앞으로 쓸 새 비밀번호를 설정해 주세요.</p>
-<label for="np1">새 비밀번호 (8자 이상, 매니저코드와 다르게)</label><input id="np1" type="password" autocomplete="new-password" required minlength="8">
-<label for="np2">새 비밀번호 확인</label><input id="np2" type="password" autocomplete="new-password" required minlength="8">
+<label for="np1">새 비밀번호 (영문·숫자 상관없이 6자 이상, 매니저코드와 다르게)</label><input id="np1" type="password" autocomplete="new-password" required minlength="6">
+<label for="np2">새 비밀번호 확인</label><input id="np2" type="password" autocomplete="new-password" required minlength="6">
 <button type="submit">비밀번호 저장</button><p class="err" role="alert"></p><p class="sub"><a href="#" class="back">취소</a></p></form>
 <p id="loading" hidden>자료를 여는 중…</p>
 <script>
@@ -88,7 +88,7 @@ const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const $ = s => document.querySelector(s);
 const API = 'https://script.google.com/macros/s/AKfycbxrHoblNNsFjuLEw4XB5HgzhOptiJNqLDVM5aFZlLUMD7_j_oWuGSC5smTkOoSmTTIWxg/exec';
 async function api(body) { const r = await fetch(API, {method: 'POST', body: JSON.stringify(body)}); return r.json(); }
-const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', badreset: '매니저코드·이름·지점명이 맞지 않아요. 다시 확인해 주세요.', adminreset: '관리자 계정은 직접 초기화할 수 없어요. 다른 관리자에게 요청해 주세요.', weak: '새 비밀번호는 8자 이상, 매니저코드·현재 비밀번호와 다르게 만들어 주세요.', expired: '로그인 시간이 지났어요. 처음부터 다시 로그인해 주세요.'};
+const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', badreset: '매니저코드·이름·지점명이 맞지 않아요. 다시 확인해 주세요.', adminreset: '관리자 계정은 직접 초기화할 수 없어요. 다른 관리자에게 요청해 주세요.', weak: '새 비밀번호는 6자 이상, 매니저코드·현재 비밀번호와 다르게 만들어 주세요.', expired: '로그인 시간이 지났어요. 처음부터 다시 로그인해 주세요.'};
 let RAW = null, booted = false, pending = null, userName = '', isAdmin = false;
 const show = id => { for (const f of ['login', 'change', 'reset']) $('#' + f).hidden = f !== id; };
 for (const st of [sessionStorage, localStorage]) st.removeItem('cgk');
@@ -2981,8 +2981,8 @@ function userBar() {
   $('#gaLogout')?.addEventListener('click', logout);
   const d = document.createElement('dialog'); d.id = 'gaPwDialog'; d.className = 'form-dialog';
   d.innerHTML = '<form method="dialog"><h2>비밀번호 변경</h2><label>현재 비밀번호<input type="password" name="cur" autocomplete="current-password" required></label>'
-    + '<label>새 비밀번호 (8자 이상, 매니저코드·현재 비밀번호와 다르게)<input type="password" name="n1" autocomplete="new-password" minlength="8" required></label>'
-    + '<label>새 비밀번호 확인<input type="password" name="n2" autocomplete="new-password" minlength="8" required></label>'
+    + '<label>새 비밀번호 (영문·숫자 상관없이 6자 이상, 매니저코드·현재 비밀번호와 다르게)<input type="password" name="n1" autocomplete="new-password" minlength="6" required></label>'
+    + '<label>새 비밀번호 확인<input type="password" name="n2" autocomplete="new-password" minlength="6" required></label>'
     + '<p class="ga-err" role="alert" style="color:#c0182c;min-height:20px"></p><div class="actions"><button class="action primary" type="submit">저장</button><button class="action" type="button" value="cancel">취소</button></div></form>';
   for (const l of d.querySelectorAll('label')) l.style.cssText = 'display:block;margin:10px 0;font-size:14px';
   for (const i of d.querySelectorAll('input')) i.style.cssText = 'display:block;width:100%;font-size:16px;padding:10px;margin-top:4px;box-sizing:border-box';
