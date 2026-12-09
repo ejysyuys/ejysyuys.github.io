@@ -233,6 +233,7 @@ async function boot(raw, name, admin) {
   installHideTermsTab();
   installTermsTab();
   installSurgeryAnswerFix();
+  installRelatedSearch();
   installDriverChecklist();
   installFolderDelete();
   installMtalkDownload();
@@ -1258,6 +1259,63 @@ function installHideTermsTab() {
   hide();
   const head = document.querySelector('#folderBox .side-tabs') || document.body;
   new MutationObserver(hide).observe(head, { childList: true, subtree: true });
+}
+
+// 연관 검색어: ① 비슷한 말로도 자료가 찾아지게 검색 사전(relatedTerms)에 묶음을 더하고,
+// ② 검색창 아래에 '연관 검색어' 버튼을 보여 줘요(누르면 그 말로 다시 검색). 자료에 실제로 있는 말만 버튼으로 보여요.
+// 묶음을 더하려면 EXTRA 에 [단어, 단어…] 를 추가하세요(띄어쓰기·기호 없이, 너무 흔한 말은 넣지 않기).
+function installRelatedSearch() {
+  let R, D, N;
+  try { R = (0, eval)('typeof relatedTerms !== "undefined" ? relatedTerms : null'); D = (0, eval)('typeof data !== "undefined" ? data : null'); N = (0, eval)('typeof normalize !== "undefined" ? normalize : null'); } catch {}
+  const q = document.getElementById('q');
+  if (!Array.isArray(R) || !Array.isArray(D) || typeof N !== 'function' || !q) { setTimeout(installRelatedSearch, 500); return; }
+  if (document.getElementById('gaRelated')) return;
+  const EXTRA = [
+    ['15종수술비', '15종', '5종수술비', '5종수술', '수술플러스'],
+    ['17종수술비', '17종', '7종수술', '질병수술비', '질병수술', '질수'],
+    ['131대수술비', '131대', '131대질병수술비'],
+    ['유사암', '소액암', '갑상선암', '제자리암', '경계성종양'],
+    ['상해통치', '상해통합치료비', '상해수술'],
+    ['질통치', '질병통합치료비'],
+    ['교통사고', '교통사고처리지원금', '벌금', '자동차사고'],
+    ['주택화재', '화재', '배상책임', '일상생활배상'],
+    ['펫보험', '반려견', '반려동물', '강아지', '고양이'],
+    ['골키퍼', '골절', '허리키퍼', '척추'],
+    ['간편심사', '간편보험', '간편건강', '통합간편', '유병자'],
+    ['산정특례', '특례'],
+    ['오텐오', '5105', '더건강한'],
+    ['어린이', '태아', '자녀', '내mom'],
+  ];
+  const have = new Set(R.map(g => g.join('|')));
+  for (const g of EXTRA) if (!have.has(g.join('|'))) R.push(g);
+  const LABEL = { '15종수술비': '1~5종 수술비', '15종': '1~5종', '5종수술비': '5종 수술비', '17종수술비': '1~7종 수술비', '17종': '1~7종', '131대수술비': '131대 수술비', '131대질병수술비': '131대 질병수술비', '5105': '5.10.5', '내mom': '내Mom', 'eswl': 'ESWL', 'mtalk': 'mTalk' };
+  const label = w => LABEL[w] || w;
+  const count = new Map();
+  const hits = w => { if (!count.has(w)) { const n = N(w); count.set(w, n ? D.filter(x => !x.hidden && String(x.index || '').includes(n)).length : 0); } return count.get(w); };
+  const css = document.createElement('style');
+  css.textContent = '#gaRelated{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 2px}#gaRelated[hidden]{display:none}#gaRelated .gr-h{font-size:13px;font-weight:800;color:#746871;margin-right:2px}'
+    + '#gaRelated button{border:1px solid #e3c5cd;background:#fff;color:#ad1234;border-radius:999px;padding:5px 12px;font:inherit;font-size:13px;font-weight:700;cursor:pointer}#gaRelated button:hover{background:#fbeef1}';
+  document.head.append(css);
+  const box = document.createElement('div'); box.id = 'gaRelated'; box.hidden = true;
+  q.insertAdjacentElement('afterend', box);
+  const draw = () => {
+    const tokens = q.value.trim().split(/\s+/).map(N).filter(t => t.length >= 2);
+    const words = [];
+    for (const t of tokens) for (const g of R) {
+      if (!g.some(w => w.length >= 2 && ((w.includes(t) && t.length >= 2) || t.includes(w)))) continue;
+      for (const w of g) if (w !== t && !words.includes(w) && hits(w) > 0) words.push(w);
+    }
+    const show = words.slice(0, 10);
+    box.hidden = !show.length;
+    box.replaceChildren(...(show.length ? [Object.assign(document.createElement('span'), { className: 'gr-h', textContent: '연관 검색어' })] : []), ...show.map(w => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = label(w);
+      b.onclick = () => { q.value = label(w); q.dispatchEvent(new Event('input', { bubbles: true })); q.focus(); };
+      return b;
+    }));
+  };
+  q.addEventListener('input', draw);
+  draw();
+  if (q.value.trim()) q.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 // 검색 설명(수술 분류 안내)의 근거 이미지: '1~5종 보장내용표'(five 묶음 첫 자료)를 고를 때 같은 묶음의 '131대수술비 분류'가 먼저 잡히지 않게 해요.
