@@ -35,7 +35,7 @@ body,button,input,select,textarea{font-family:"GA Paperlogy",system-ui,"Malgun G
 <form id="reset" hidden autocomplete="off"><h2>비밀번호 초기화</h2><p class="sub">매니저코드, 이름, 소속 지점명을 입력하면 비밀번호가 초기화돼요.<br>초기화 후에는 비밀번호에도 매니저코드를 넣어 첫 로그인을 하고 새 비밀번호를 정해 주세요.</p>
 <label for="rid">매니저코드</label><input id="rid" type="text" inputmode="numeric" required>
 <label for="rname">이름</label><input id="rname" type="text" required>
-<label for="rbranch">지점명</label><input id="rbranch" type="text" required placeholder="예: 중부GA1지점">
+<label for="rbranch">지점명</label><input id="rbranch" type="text" required placeholder="예: 중부GA-1지점">
 <button type="submit">비밀번호 초기화</button><p class="err" role="alert"></p><p class="sub">관리자 계정은 직접 초기화할 수 없어요. 관리자에게 요청해 주세요.<br><a href="#" class="back">로그인으로 돌아가기</a></p></form>
 <form id="change" hidden><h2>새 비밀번호 만들기</h2><p class="sub" id="changeNote">첫 로그인이에요. 앞으로 쓸 새 비밀번호를 설정해 주세요.</p>
 <label for="np1">새 비밀번호 (영문·숫자 상관없이 6자 이상, 매니저코드와 다르게)</label><input id="np1" type="password" autocomplete="new-password" required minlength="6">
