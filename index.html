@@ -79,7 +79,10 @@ function installAppShortcut() {
       await prompt.prompt();
       return;
     }
-    alert('Chrome 또는 Edge 주소창 오른쪽의 설치 아이콘을 이용해 주세요. 아이콘이 없다면 브라우저 메뉴에서 이 사이트를 앱으로 설치할 수 있습니다.');
+    const edge = /Edg\//.test(navigator.userAgent);
+    alert(edge
+      ? '엣지 오른쪽 위 [⋯] 메뉴 → [앱] → [이 사이트를 앱으로 설치]를 눌러 주세요.\n이미 설치했다면 바탕화면이나 시작 메뉴의 "중부GA 자료모음"으로 열면 돼요.'
+      : '크롬 주소창 오른쪽의 설치 아이콘(모니터 모양)을 누르거나, 오른쪽 위 [⋮] 메뉴 → [전송, 저장, 공유] → [페이지를 앱으로 설치]를 눌러 주세요.\n이미 설치했다면 바탕화면이나 시작 메뉴의 "중부GA 자료모음"으로 열면 돼요.');
   };
 }
 
@@ -179,6 +182,8 @@ async function boot(raw, name, admin) {
   document.title = doc.title;
   document.documentElement.lang = doc.documentElement.lang || 'ko';
   document.head.replaceChildren(...[...doc.head.childNodes].map(n => document.importNode(n, true)));
+  // 화면을 바꿔도 앱 설치 정보(manifest)는 그대로 둬요(빠지면 브라우저가 설치할 수 있는 사이트로 인식하지 못해요).
+  if (installManifest && !document.head.contains(installManifest)) document.head.append(installManifest);
   for (const a of doc.body.attributes) document.body.setAttribute(a.name, a.value);
   document.body.replaceChildren(...[...doc.body.childNodes].map(n => document.importNode(n, true)));
   // 삭제한 자료가 잠깐 보였다 사라지지 않게, 삭제·숨김이 반영될 때까지 '자료 정리 중' 화면을 보여 줘요(최대 8초).
