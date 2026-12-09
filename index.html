@@ -5,8 +5,8 @@
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;background:#fbf7f8;color:#26242c}
 header{background:#fff;border-bottom:1px solid #eadde1;padding:16px;display:flex;gap:12px;align-items:center}
 header img{width:44px;height:44px;border-radius:10px}h1{margin:0;font-size:22px;color:#ad1234}header p{margin:2px 0 0;font-size:13px;color:#6b5560}
-#login,#change{max-width:380px;margin:40px auto;background:#fff;border:1px solid #eadde1;border-radius:14px;padding:22px}
-#login h2,#change h2{margin:0 0 14px;color:#26242c;font-size:18px}#login label,#change label{display:block;font-size:14px;margin:10px 0 4px;color:#60424c}
+#login,#change,#reset{max-width:380px;margin:40px auto;background:#fff;border:1px solid #eadde1;border-radius:14px;padding:22px}
+#login h2,#change h2,#reset h2{margin:0 0 14px;color:#26242c;font-size:18px}#login label,#change label,#reset label{display:block;font-size:14px;margin:10px 0 4px;color:#60424c}
 form input[type=text],form input[type=password]{width:100%;font:inherit;font-size:16px;padding:11px 12px;border:1px solid #e3cfd6;border-radius:9px}
 #login .keep{display:flex;gap:6px;align-items:center;margin:12px 0;font-size:14px}
 form button[type=submit]{width:100%;font:inherit;font-weight:700;border-radius:8px;cursor:pointer;background:#ad1234;color:#fff;border:1px solid #ad1234;font-size:16px;padding:12px}
@@ -31,7 +31,12 @@ body,button,input,select,textarea{font-family:"GA Paperlogy",system-ui,"Malgun G
 <label for="pw">비밀번호</label><input id="pw" type="password" autocomplete="current-password" required>
 <label class="keep"><input id="keep" type="checkbox"> 이 기기에서 로그인 유지</label>
 <button type="submit">로그인</button><p id="err" role="alert"></p>
-<p class="sub">비밀번호를 잊으셨으면 관리자에게 비밀번호 초기화를 요청해 주세요.<br>초기화 후에는 다시 매니저코드로 첫 로그인을 해 주세요.</p></form>
+<p class="sub"><a href="#" id="forgot">비밀번호를 잊으셨나요? 직접 초기화하기</a><br>초기화 후에는 다시 매니저코드로 첫 로그인을 해 주세요.</p></form>
+<form id="reset" hidden autocomplete="off"><h2>비밀번호 초기화</h2><p class="sub">매니저코드, 이름, 소속 지점명을 입력하면 비밀번호가 초기화돼요.<br>초기화 후에는 비밀번호에도 매니저코드를 넣어 첫 로그인을 하고 새 비밀번호를 정해 주세요.</p>
+<label for="rid">매니저코드</label><input id="rid" type="text" inputmode="numeric" required>
+<label for="rname">이름</label><input id="rname" type="text" required>
+<label for="rbranch">지점명</label><input id="rbranch" type="text" required placeholder="예: 중부GA1지점">
+<button type="submit">비밀번호 초기화</button><p class="err" role="alert"></p><p class="sub">관리자 계정은 직접 초기화할 수 없어요. 관리자에게 요청해 주세요.<br><a href="#" class="back">로그인으로 돌아가기</a></p></form>
 <form id="change" hidden><h2>새 비밀번호 만들기</h2><p class="sub" id="changeNote">첫 로그인이에요. 앞으로 쓸 새 비밀번호를 설정해 주세요.</p>
 <label for="np1">새 비밀번호 (8자 이상, 매니저코드와 다르게)</label><input id="np1" type="password" autocomplete="new-password" required minlength="8">
 <label for="np2">새 비밀번호 확인</label><input id="np2" type="password" autocomplete="new-password" required minlength="8">
@@ -83,9 +88,9 @@ const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const $ = s => document.querySelector(s);
 const API = 'https://script.google.com/macros/s/AKfycbxrHoblNNsFjuLEw4XB5HgzhOptiJNqLDVM5aFZlLUMD7_j_oWuGSC5smTkOoSmTTIWxg/exec';
 async function api(body) { const r = await fetch(API, {method: 'POST', body: JSON.stringify(body)}); return r.json(); }
-const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', weak: '새 비밀번호는 8자 이상, 매니저코드·현재 비밀번호와 다르게 만들어 주세요.', expired: '로그인 시간이 지났어요. 처음부터 다시 로그인해 주세요.'};
+const ERR = {badpw: '아이디 또는 비밀번호가 맞지 않아요.', locked: '여러 번 틀려서 10분 동안 잠겼어요. 잠시 후 다시 해 주세요.', badname: '이름이 맞지 않아요.', badreset: '매니저코드·이름·지점명이 맞지 않아요. 다시 확인해 주세요.', adminreset: '관리자 계정은 직접 초기화할 수 없어요. 다른 관리자에게 요청해 주세요.', weak: '새 비밀번호는 8자 이상, 매니저코드·현재 비밀번호와 다르게 만들어 주세요.', expired: '로그인 시간이 지났어요. 처음부터 다시 로그인해 주세요.'};
 let RAW = null, booted = false, pending = null, userName = '', isAdmin = false;
-const show = id => { for (const f of ['login', 'change']) $('#' + f).hidden = f !== id; };
+const show = id => { for (const f of ['login', 'change', 'reset']) $('#' + f).hidden = f !== id; };
 for (const st of [sessionStorage, localStorage]) st.removeItem('cgk');
 function remember(t, name) { const keep = $('#keep')?.checked || localStorage.getItem('cgt'); const st = keep ? localStorage : sessionStorage; st.setItem('cgt', t); st.setItem('cgn', name || ''); if (RAW && navigator.serviceWorker?.controller) sendKey().catch(() => {}); }
 function tokenId(t) { try { const p = t.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'); return JSON.parse(atob(p + '='.repeat((4 - p.length % 4) % 4))).i || ''; } catch { return ''; } }
@@ -3005,6 +3010,21 @@ async function logout() {
   RAW = null; try { await toSW({type: 'forget'}); } catch {}
   location.reload();
 }
+
+// ---- 비밀번호 셀프 초기화: 매니저코드 + 이름 + 지점명 ----
+$('#forgot').onclick = e => { e.preventDefault(); const f = $('#reset'); f.reset(); f.querySelector('.err').textContent = ''; $('#rid').value = $('#uid').value.trim(); show('reset'); };
+$('#reset').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, err = f.querySelector('.err'), btn = f.querySelector('button[type=submit]');
+  err.textContent = ''; btn.disabled = true; btn.textContent = '확인 중…';
+  const id = $('#rid').value.trim();
+  try {
+    const r = await api({a: 'self_reset', id, name: $('#rname').value.trim(), branch: $('#rbranch').value.trim()});
+    if (!r.ok) err.textContent = ERR[r.err] || '초기화하지 못했어요.';
+    else { f.reset(); show('login'); $('#uid').value = id; $('#pw').value = ''; $('#err').textContent = ''; alert('비밀번호를 초기화했어요.\n아이디와 비밀번호 모두 매니저코드로 로그인한 뒤 새 비밀번호를 정해 주세요.'); $('#pw').focus(); }
+  } catch { err.textContent = '서버에 연결하지 못했어요.'; }
+  btn.disabled = false; btn.textContent = '비밀번호 초기화';
+};
 
 // ---- login (server v3 flow) ----
 $('#login').onsubmit = async e => {
