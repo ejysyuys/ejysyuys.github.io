@@ -232,6 +232,7 @@ async function boot(raw, name, admin) {
   installPageGrid();
   installHideTermsTab();
   installTermsTab();
+  installSurgeryAnswerFix();
   installDriverChecklist();
   installFolderDelete();
   installMtalkDownload();
@@ -1257,6 +1258,26 @@ function installHideTermsTab() {
   hide();
   const head = document.querySelector('#folderBox .side-tabs') || document.body;
   new MutationObserver(hide).observe(head, { childList: true, subtree: true });
+}
+
+// 검색 설명(수술 분류 안내)의 근거 이미지: '1~5종 보장내용표'(five 묶음 첫 자료)를 고를 때 같은 묶음의 '131대수술비 분류'가 먼저 잡히지 않게 해요.
+// 예: '대장' 검색 → 1~5종 수술비 표 + 1~7종 표 (131대 질병수술비는 대장용종을 보장하지 않음)
+function installSurgeryAnswerFix() {
+  let D; try { D = (0, eval)('typeof data !== "undefined" ? data : null'); } catch { D = null; }
+  if (!Array.isArray(D)) { setTimeout(installSurgeryAnswerFix, 500); return; }
+  if (Object.prototype.hasOwnProperty.call(D, 'find')) return;
+  const orig = Array.prototype.find;
+  const is131 = x => /131\s*대/.test(String(x && x.title) + ' ' + String(x && x.name));
+  Object.defineProperty(D, 'find', { configurable: true, writable: true, value: function (pred, thisArg) {
+    const r = orig.call(this, pred, thisArg);
+    if (r && r.category === 'five' && is131(r)) {
+      const alt = orig.call(this, (x, i, a) => x !== r && !is131(x) && pred.call(thisArg, x, i, a));
+      if (alt) return alt;
+    }
+    return r;
+  } });
+  const q = document.getElementById('q');
+  if (q && q.value.trim()) q.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 // [약관] 탭: 왼쪽 [자료 폴더] 탭 오른쪽에 두고, 누르면 오른쪽 화면에 약관 PDF 목록을 보여요.
