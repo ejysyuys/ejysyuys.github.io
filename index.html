@@ -592,14 +592,15 @@ function installDriveUpload() {
 // 여러 장 선택(체크) 후 보내기
 //  · 휴대폰: [선택 이미지 카톡 공유] → 공유 창에서 카카오톡을 고르면 고른 사진이 한 번에 보내져요.
 //    체크하는 순간 이미지를 미리 준비해 두고, 버튼을 누르면 바로 공유 창을 띄워요(준비가 덜 됐으면 '한 번 더 눌러 주세요').
-//  · PC: [선택 이미지 다운로드] → 다운로드 폴더에 한 장씩 저장 → 카카오톡 PC 대화창에 끌어다 놓기.
+//  · PC: [선택 이미지 카톡 보내기] → 고르는 창: ① 윈도우 공유 창(카카오톡이 보이면 바로 전송)
+//        ② 한 장으로 합쳐 복사 → 카톡 대화창에서 Ctrl+V  ③ 다운로드 폴더에 저장 → 카톡 대화창에 끌어다 놓기
 function installMultiSave() {
   const button = document.getElementById('shareFiles');
   if (!button) return;
   const ua = navigator.userAgent || '';
   const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   const canShare = mobile && !!navigator.share;
-  const LABEL = canShare ? '선택 이미지 카톡 공유' : '선택 이미지 다운로드';
+  const LABEL = canShare ? '선택 이미지 카톡 공유' : '선택 이미지 카톡 보내기';
   const keepLabel = () => { if (button.firstChild?.nodeType === 3 && button.textContent !== LABEL) button.textContent = LABEL; };
   keepLabel();
   new MutationObserver(keepLabel).observe(button, { childList: true, characterData: true, subtree: true });
@@ -626,7 +627,7 @@ function installMultiSave() {
     if (!out.length) document.querySelectorAll('#grid article').forEach(card => { const box = card.querySelector('input[type=checkbox]'); if (box && box.checked) add(card.__item); });
     return out.filter(item => item && !item.pdf && !item.video && !item.ppt);
   }
-  // 휴대폰: 체크한 이미지를 미리 파일로 준비
+  // 체크한 이미지를 미리 파일로 준비(휴대폰·PC 공통)
   const ready = new Map();
   const prep = item => {
     if (ready.has(item)) return ready.get(item);
@@ -635,14 +636,14 @@ function installMultiSave() {
     ready.set(item, job);
     return job;
   };
-  if (canShare) document.addEventListener('change', event => {
+  document.addEventListener('change', event => {
     if (event.target?.matches?.('input[type=checkbox]') && event.target.checked) setTimeout(() => pickedItems().forEach(item => prep(item).catch(() => {})), 0);
   }, true);
   document.addEventListener('click', async event => {
     if (!event.target.closest || event.target.closest('#shareFiles') !== button) return;
     event.preventDefault(); event.stopImmediatePropagation();
     const items = pickedItems();
-    if (!items.length) { say((canShare ? '보낼' : '저장할') + ' 이미지를 먼저 선택해 주세요. (PDF는 빼고 이미지만 보내져요)'); return; }
+    if (!items.length) { say('보낼 이미지를 먼저 선택해 주세요. (PDF는 빼고 이미지만 보내져요)'); return; }
     if (canShare) {
       const jobs = items.map(prep);
       if (jobs.every(job => job.file)) {
@@ -663,6 +664,78 @@ function installMultiSave() {
       say(ok === items.length ? '준비됐어요! [' + LABEL + ']를 한 번 더 눌러 카카오톡을 골라 주세요.' : ok + ' / ' + items.length + '장만 준비됐어요. 잠시 후 다시 눌러 주세요.');
       return;
     }
+    openPcDialog(items);
+  }, true);
+
+  // ---- PC: 보내는 방법 고르기 ----
+  let dlg = null, dlgItems = [];
+  function openPcDialog(items) {
+    dlgItems = items;
+    items.forEach(item => prep(item).catch(() => {}));
+    if (!dlg) {
+      const css = document.createElement('style');
+      css.textContent = '#gaMultiDlg{border:0;border-radius:18px;padding:24px 24px 18px;max-width:460px;width:calc(100% - 32px);box-shadow:0 18px 50px rgba(0,0,0,.25)}#gaMultiDlg::backdrop{background:rgba(30,20,25,.45)}'
+        + '#gaMultiDlg h2{margin:0 0 4px;font-size:20px;color:#26242c}#gaMultiDlg .gm-sub{margin:0 0 14px;color:#746871;font-size:14px}'
+        + '#gaMultiDlg .gm-opt{display:block;width:100%;text-align:left;border:1px solid #eadde1;background:#fff;border-radius:12px;padding:12px 14px;margin:0 0 8px;cursor:pointer;font:inherit}'
+        + '#gaMultiDlg .gm-opt:hover{border-color:#ad1234;background:#fff7f8}#gaMultiDlg .gm-opt b{display:block;font-size:16px;color:#ad1234;margin-bottom:2px}#gaMultiDlg .gm-opt span{font-size:13px;color:#5f5560;line-height:1.45}'
+        + '#gaMultiDlg .gm-opt[disabled]{opacity:.45;cursor:not-allowed}#gaMultiDlg .gm-note{min-height:20px;margin:6px 0 10px;font-size:14px;font-weight:700;color:#ad1234}#gaMultiDlg .gm-close{float:right}';
+      document.head.append(css);
+      dlg = document.createElement('dialog'); dlg.id = 'gaMultiDlg';
+      dlg.innerHTML = '<h2>카카오톡으로 보내기</h2><p class="gm-sub"></p>'
+        + '<button type="button" class="gm-opt" data-m="share"><b>① 윈도우 공유 창으로 보내기</b><span>공유 창에 카카오톡이 보이면 고르고 대화방을 선택하면 끝. (안 보이면 ②나 ③을 써 주세요)</span></button>'
+        + '<button type="button" class="gm-opt" data-m="stitch"><b>② 한 장으로 합쳐서 복사 → 카톡에서 Ctrl+V</b><span>고른 사진을 세로로 이어 붙여 복사해요. 카톡 대화창을 누르고 Ctrl+V 하면 바로 보내져요. (4장 이하 추천)</span></button>'
+        + '<button type="button" class="gm-opt" data-m="download"><b>③ 다운로드 폴더에 저장 → 카톡에 끌어다 놓기</b><span>한 장씩 저장돼요. 다운로드 폴더에서 사진들을 골라 카톡 대화창에 끌어다 놓으면 각각 보내져요.</span></button>'
+        + '<p class="gm-note" role="status"></p><button type="button" class="action gm-close">닫기</button>';
+      document.body.append(dlg);
+      dlg.querySelector('.gm-close').onclick = () => dlg.close();
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+      dlg.querySelector('[data-m=share]').onclick = shareFromPc;
+      dlg.querySelector('[data-m=stitch]').onclick = stitchCopy;
+      dlg.querySelector('[data-m=download]').onclick = () => { dlg.close(); downloadAll(dlgItems); };
+    }
+    const shareOk = !!navigator.share && !!navigator.canShare;
+    dlg.querySelector('[data-m=share]').disabled = !shareOk;
+    dlg.querySelector('.gm-sub').textContent = '이미지 ' + items.length + '장을 골랐어요. 보내는 방법을 골라 주세요.';
+    dlg.querySelector('.gm-note').textContent = shareOk ? '' : '이 브라우저는 ①을 지원하지 않아요. 크롬이나 엣지에서 열거나 ②·③을 써 주세요.';
+    dlg.showModal();
+  }
+  const dnote = text => { if (dlg) dlg.querySelector('.gm-note').textContent = text; };
+  async function shareFromPc() {
+    const jobs = dlgItems.map(prep);
+    if (!jobs.every(job => job.file)) { dnote('사진을 준비하고 있어요…'); await Promise.allSettled(jobs); }
+    const files = jobs.map(job => job.file).filter(Boolean);
+    if (!files.length) { dnote('사진을 불러오지 못했어요. 잠시 후 다시 해 주세요.'); return; }
+    try {
+      if (!navigator.canShare({ files })) throw Object.assign(new Error('x'), { name: 'NoFiles' });
+      await navigator.share({ files });
+      dlg.close();
+    } catch (e) {
+      if (e?.name === 'AbortError') { dnote('공유 창을 닫았어요. 카카오톡이 없었다면 ②나 ③을 써 주세요.'); return; }
+      if (e?.name === 'NotAllowedError') { dnote('준비됐어요. ①을 한 번 더 눌러 주세요.'); return; }
+      dnote('이 PC에서는 공유 창을 열 수 없어요. ②나 ③을 써 주세요.');
+    }
+  }
+  function stitchCopy() {
+    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { dnote('이 브라우저는 이미지 복사를 지원하지 않아요. 크롬이나 엣지에서 열어 주세요.'); return; }
+    dnote('사진을 이어 붙이는 중…');
+    const pngPromise = (async () => {
+      const blobs = await Promise.all(dlgItems.map(item => prep(item).then(f => f)));
+      const bitmaps = await Promise.all(blobs.map(b => createImageBitmap(b)));
+      const GAP = 16;
+      let W = Math.min(1280, Math.max(...bitmaps.map(b => b.width)));
+      let H = bitmaps.reduce((h, b) => h + Math.round(b.height * W / b.width), 0) + GAP * (bitmaps.length - 1);
+      if (H > 16000) { const k = 16000 / H; W = Math.round(W * k); H = bitmaps.reduce((h, b) => h + Math.round(b.height * W / b.width), 0) + GAP * (bitmaps.length - 1); }
+      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      let y = 0;
+      for (const b of bitmaps) { const h = Math.round(b.height * W / b.width); ctx.drawImage(b, 0, y, W, h); y += h + GAP; b.close?.(); }
+      return await new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('png')), 'image/png'));
+    })();
+    navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPromise })]).then(
+      () => dnote('복사했어요! 카카오톡 대화창을 누르고 Ctrl+V → [전송]을 눌러 주세요.'),
+      () => dnote('복사하지 못했어요. 한 번 더 눌러 주시거나 ③을 써 주세요.'));
+  }
+  async function downloadAll(items) {
     button.disabled = true;
     let done = 0;
     try {
@@ -680,7 +753,7 @@ function installMultiSave() {
       }
       say(done ? done + '장을 다운로드 폴더에 저장했어요. 다운로드 폴더에서 골라 카카오톡 대화창에 끌어다 놓으세요. (처음에 "여러 파일 다운로드"를 물으면 허용을 눌러 주세요)' : '이미지를 저장하지 못했어요. 새로고침(Ctrl+Shift+R) 후 다시 해 주세요.');
     } finally { button.disabled = false; }
-  }, true);
+  }
 }
 
 // 속도 개선: 로그인 후 잠시 뒤, 최근에 올린 이미지를 미리 받아 둡니다(한 번 받으면 이 기기에 암호화된 채로 보관).
