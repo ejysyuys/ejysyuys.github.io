@@ -606,8 +606,8 @@ function installMultiSave() {
   const say = text => { try { (0, eval)('message')(text); } catch { const box = document.getElementById('feedback'); if (box) box.textContent = text; else alert(text); } };
   const safe = name => String(name || '자료').replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 120) || '자료';
   const blobFor = async item => {
-    try { const bo = (0, eval)('blobOf'); if (typeof bo === 'function') return await bo(item.file0 || item.orig || item.url); } catch {}
-    const r = await fetch(item.file0 || item.orig || item.url); if (!r.ok) throw new Error('fetch'); return r.blob();
+    try { const bo = (0, eval)('blobOf'); if (typeof bo === 'function') return await bo(item.file0 || item.url); } catch {}
+    const r = await fetch(item.file0 || item.url); if (!r.ok) throw new Error('fetch'); return r.blob();
   };
   const extOf = (item, blob) => (String(item.name || '').match(/\.[A-Za-z0-9]{2,5}$/) || [''])[0] || ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }[blob.type] || '.jpg');
   const fileName = (item, blob, n) => (n ? String(n).padStart(2, '0') + '_' : '') + safe(String(item.title || item.name).replace(/\.[A-Za-z0-9]{2,5}$/, '')) + extOf(item, blob);
