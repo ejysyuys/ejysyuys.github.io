@@ -2092,7 +2092,7 @@ function installManagerAdmin() {
     + '<h3>매니저 추가 (입사)</h3><div class="gm-row"><input data-gm-name placeholder="이름" maxlength="30" style="flex:1;min-width:100px"><input data-gm-id placeholder="매니저코드" maxlength="30" style="flex:1;min-width:120px"><select data-gm-rank>' + rankOptions('매니저') + '</select><input data-gm-branch placeholder="소속 (예: 중부GA-1지점)" maxlength="40" style="flex:1;min-width:150px"><button type="button" class="action primary" data-gm-add>추가</button></div>'
     + '<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">여러 명 한 번에 추가 (엑셀 붙여넣기·파일)</summary><p class="gm-note" style="margin-top:8px">한 줄에 한 명씩 <b>소속, 이름, 매니저코드, 직급</b>(직급·소속은 없어도 돼요)을 적거나 엑셀에서 복사해 붙여 넣으세요. 엑셀(.xlsx)·CSV 파일도 올릴 수 있어요. 직급이 없으면 아래 기본 직급으로 들어가요.</p><textarea data-gm-bulk placeholder="중부GA-1지점	김상훈	113210137	지점장&#10;홍길동, 325000001"></textarea><div class="gm-row" style="margin-top:8px"><input type="file" data-gm-file accept=".xlsx,.xls,.csv,.txt"><label>기본 직급 <select data-gm-bulk-rank>' + rankOptions('매니저') + '</select></label><button type="button" class="action primary" data-gm-bulk-add>목록 추가</button></div></details>'
     + '<div class="gm-status" role="status" data-gm-status></div>'
-    + '<h3>등록된 매니저 <span data-gm-count style="color:#746871;font-weight:400"></span></h3><div class="gm-row"><select data-gm-filter><option value="">전체 직급</option>' + RANKS.map(rank => '<option>' + rank + '</option>').join('') + '<option value="__none">(직급 없음)</option><option value="__admin">관리자만</option><option value="__wait">첫 로그인 전만</option><option value="__unused">이번 달 미접속</option></select><select data-gm-sort><option value="">정렬: 직급·소속순</option><option value="month">이번 달 많이 쓴 순</option><option value="uses">전체 많이 쓴 순</option><option value="last">최근 접속 순</option></select><input type="search" data-gm-search placeholder="이름·코드·소속으로 찾기" style="flex:1;min-width:160px"><button type="button" class="action" data-gm-csv>사용현황 엑셀 저장</button></div><div class="gm-sum" data-gm-sum></div>'
+    + '<h3>등록된 매니저 <span data-gm-count style="color:#746871;font-weight:400"></span></h3><div class="gm-row"><select data-gm-filter><option value="">전체 직급</option>' + RANKS.map(rank => '<option>' + rank + '</option>').join('') + '<option value="__none">(직급 없음)</option><option value="__admin">관리자만</option><option value="__wait">첫 로그인 전만</option><option value="__unused">이번 달 미접속</option></select><select data-gm-bfilter><option value="">전체 지점</option></select><select data-gm-sort><option value="">정렬: 직급·소속순</option><option value="month">이번 달 많이 쓴 순</option><option value="uses">전체 많이 쓴 순</option><option value="last">최근 접속 순</option></select><input type="search" data-gm-search placeholder="이름·코드·소속으로 찾기" style="flex:1;min-width:160px"><button type="button" class="action" data-gm-csv>사용현황 엑셀 저장</button></div><div class="gm-sum" data-gm-sum></div>'
     + '<div class="gm-list"><table><thead><tr><th>이름</th><th>매니저코드</th><th>직급</th><th>소속</th><th>상태</th><th title="같은 사람이 30분 안에 다시 열면 1회로 세요">사용 횟수<br><small style="font-weight:400">이번 달 / 전체</small></th><th>마지막 접속</th><th></th></tr></thead><tbody data-gm-body></tbody></table></div>'
     + '<div class="actions" style="margin-top:14px"><button type="button" class="action" data-gm-close>닫기</button></div>';
   document.body.append(dialog);
@@ -2128,7 +2128,9 @@ function installManagerAdmin() {
   function draw() {
     const words = q('[data-gm-search]').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const filter = q('[data-gm-filter]').value;
+    const branchSel = q('[data-gm-bfilter]').value;
     const list = users.filter(user => words.every(word => (user.name + ' ' + user.id + ' ' + (user.branch || '') + ' ' + (user.rank || '')).toLowerCase().includes(word)))
+      .filter(user => !branchSel || (branchSel === '__none' ? !user.branch : (user.branch || '') === branchSel))
       .filter(user => !filter || (filter === '__none' ? !user.rank : filter === '__admin' ? user.admin : filter === '__wait' ? !user.active : filter === '__unused' ? !user.month : user.rank === filter))
       .sort(sorter());
     q('[data-gm-count]').textContent = '(' + list.length + (list.length !== users.length ? ' / 전체 ' + users.length : '') + '명)';
@@ -2177,8 +2179,16 @@ function installManagerAdmin() {
       return row;
     }));
   }
+  function fillBranches() {
+    const sel = q('[data-gm-bfilter]'), keep = sel.value;
+    const count = new Map();
+    for (const u of users) { const b = u.branch || ''; count.set(b, (count.get(b) || 0) + 1); }
+    const names = [...count.keys()].filter(Boolean).sort((a, b) => { const na = /본부/.test(a) ? -1 : Number((a.match(/(\d+)\s*지점/) || [])[1] || 999), nb = /본부/.test(b) ? -1 : Number((b.match(/(\d+)\s*지점/) || [])[1] || 999); return na - nb || a.localeCompare(b, 'ko'); });
+    sel.replaceChildren(new Option('전체 지점 (' + users.length + '명)', ''), ...names.map(n => new Option(n + ' (' + count.get(n) + '명)', n)), ...(count.get('') ? [new Option('(소속 없음) (' + count.get('') + '명)', '__none')] : []));
+    sel.value = [...sel.options].some(o => o.value === keep) ? keep : '';
+  }
   async function load() {
-    try { users = (await call({ a: 'user_list' })).users || []; draw(); } catch (error) { say(reason(error.code)); }
+    try { users = (await call({ a: 'user_list' })).users || []; fillBranches(); draw(); } catch (error) { say(reason(error.code)); }
   }
   function parseLines(text, defaultRank) {
     const out = [];
@@ -2231,6 +2241,7 @@ function installManagerAdmin() {
   q('[data-gm-search]').oninput = draw;
   q('[data-gm-filter]').onchange = draw;
   q('[data-gm-sort]').onchange = draw;
+  q('[data-gm-bfilter]').onchange = draw;
   q('[data-gm-csv]').onclick = () => { if (!users.length) { say('목록을 불러온 뒤 다시 눌러 주세요.'); return; } saveCsv(); };
   q('[data-gm-close]').onclick = () => dialog.close();
   const open = document.createElement('button');
